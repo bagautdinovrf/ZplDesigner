@@ -39,10 +39,11 @@ constexpr IntegerField advancedIntegers[] = {
 };
 constexpr BooleanField advancedBooleans[] = {
     {"baselineOrigin", &Element::baselineOrigin}, {"useDefaultOrientation", &Element::useDefaultOrientation},
-    {"graphicWhite", &Element::graphicWhite}
+    {"graphicWhite", &Element::graphicWhite}, {"variableField", &Element::variableField}
 };
 constexpr CharacterField advancedCharacters[] = {
-    {"textDirection", &Element::textDirection}, {"diagonalDirection", &Element::diagonalDirection}
+    {"textDirection", &Element::textDirection}, {"diagonalDirection", &Element::diagonalDirection},
+    {"font", &Element::font}
 };
 constexpr IntegerField barcodeIntegers[] = {
     {"pdf417Rows", &Element::pdf417Rows}, {"dataMatrixColumns", &Element::dataMatrixColumns},
@@ -56,7 +57,8 @@ constexpr CharacterField codabarCharacters[] = {
 };
 constexpr BooleanField barcodeBooleans[] = {
     {"pdf417Truncated", &Element::pdf417Truncated}, {"dataMatrixRectangular", &Element::dataMatrixRectangular},
-    {"barcodeCheckDigit", &Element::barcodeCheckDigit}, {"aztecReaderInit", &Element::aztecReaderInit}
+    {"barcodeCheckDigit", &Element::barcodeCheckDigit}, {"code39CheckDigit", &Element::code39CheckDigit},
+    {"aztecReaderInit", &Element::aztecReaderInit}
 };
 
 // Base64 PNG text, or empty when the image cannot be saved. Recovery snapshots
@@ -146,10 +148,10 @@ std::expected<QList<Element>, QString> decodeElements(const QByteArray& data, Le
         Element element = makeElement(static_cast<ElementType>(type));
         if (element.type == ElementType::Eac) {
             const auto style = object.value(u"eacStyle"_s);
-            const int value = style.toInt(-1);
-            if (!style.isDouble() || style.toDouble() != value || value < 0
-                || value > int(EacStyle::WhiteTransparent)) return invalid();
-            element.eacStyle = static_cast<EacStyle>(value);
+            const int styleIndex = style.toInt(-1);
+            if (!style.isDouble() || style.toDouble() != styleIndex || styleIndex < 0
+                || styleIndex > int(EacStyle::WhiteTransparent)) return invalid();
+            element.eacStyle = static_cast<EacStyle>(styleIndex);
         }
         for (const auto& field : integers) {
             const auto number = object.value(QLatin1StringView(field.name));

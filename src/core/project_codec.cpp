@@ -1,4 +1,5 @@
 #include "project_codec.hpp"
+#include "design_internal.hpp"
 #include "element_clipboard.hpp"
 #include "eac_mark.hpp"
 
@@ -14,6 +15,27 @@ namespace Designer {
 using namespace Qt::StringLiterals;
 namespace {
 constexpr qsizetype maximumSourceBytes = 8 * 1024 * 1024;
+
+// Older projects represented both ^FV and ^FD by an ^FD signature. Recover
+// ^FV only when that original field still represents the current element.
+void restoreLegacyVariableField(Element& element, const DesignDocument& document)
+{
+    if (!element.sourceZpl.contains(u"^FV", Qt::CaseInsensitive)
+        || (element.type != ElementType::Text && !isBarcodeType(element.type))
+        || element.sourceSignature != elementZpl(element, true, document.defaultOrientation, document.defaultJustification))
+        return;
+    const auto parsed = Internal::parseZpl(u"^XA"_s + element.sourceZpl + u"^XZ");
+    if (!parsed || parsed->labels().size() != 1) return;
+    for (const auto& command : parsed->labels().first().commands()) {
+        if (const auto* field = std::get_if<QtZpl::FieldData>(&command.payload)) {
+            if (field->variable) {
+                element.variableField = true;
+                element.sourceSignature = elementZpl(element, true, document.defaultOrientation, document.defaultJustification);
+            }
+            return;
+        }
+    }
+}
 
 bool integer(const QJsonValue& value, int minimum, int maximum, int& result)
 {
@@ -166,7 +188,8 @@ std::expected<ProjectState, QString> decodeProject(const QByteArray& bytes)
     int objectsVersion = 0;
     if (!integer(objects.value(u"version"_s), 1, 1, objectsVersion)
         || !objects.value(u"elements"_s).isArray()) return invalid();
-    if (!objects.value(u"elements"_s).toArray().isEmpty()) {
+    const auto encodedElements = objects.value(u"elements"_s).toArray();
+    if (!encodedElements.isEmpty()) {
         auto decoded = decodeElements(QJsonDocument(objects).toJson(QJsonDocument::Compact));
         if (!decoded) return std::unexpected(u"Не удалось прочитать объекты проекта: %1"_s.arg(decoded.error()));
         document.elements = std::move(*decoded);
@@ -200,6 +223,8 @@ std::expected<ProjectState, QString> decodeProject(const QByteArray& bytes)
             || !string(elementSource.value(u"zpl"_s), element.sourceZpl)
             || !string(elementSource.value(u"signature"_s), element.sourceSignature)
             || !string(elementSource.value(u"state"_s), element.sourceState)) return invalid();
+        if (!encodedElements.at(index).toObject().contains(u"variableField"_s))
+            restoreLegacyVariableField(element, document);
         ids.insert(element.id);
     }
     // A Codabar element from before 1.10.0 now writes the start and stop it

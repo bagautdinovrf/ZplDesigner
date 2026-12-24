@@ -1,10 +1,12 @@
 #include "document_session.hpp"
+#include "element_clipboard.hpp"
 #include "project_codec.hpp"
 
 #include <QDir>
 #include <QColor>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -45,6 +47,8 @@ private slots:
     void cleanupTestCase();
     void portableProjectPreservesColorAndEditorState();
     void tableAndBarcodesRemainEditableInProject();
+    void fontAndVariableFieldsSurviveClipboardAndProject();
+    void oldSnapshotsKeepVariableSourceAndCode39WithoutCheckDigit();
     void editableImportPreservesSourceTokens();
     void sourceOnlyProjectIsLossless();
     void invalidInputDoesNotReplaceCurrentDocument();
@@ -157,6 +161,85 @@ void ProjectTests::tableAndBarcodesRemainEditableInProject()
     QCOMPARE(restored->document.elements[3].qrErrorCorrection, QChar(u'H'));
     QCOMPARE(restored->document.elements[4].pdf417Columns, 4);
     QCOMPARE(restored->document.elements[4].pdf417Security, 5);
+}
+
+void ProjectTests::fontAndVariableFieldsSurviveClipboardAndProject()
+{
+    DesignDocument document;
+    auto text = makeElement(ElementType::Text);
+    text.text = u"ABC"_s;
+    text.font = u'D';
+    text.fontHeight = 0;
+    text.variableField = true;
+    auto code = makeElement(ElementType::Code39);
+    code.variableField = true;
+    code.code39CheckDigit = true;
+    auto other = makeElement(ElementType::Code93);
+    other.barcodeCheckDigit = true;
+    other.code39CheckDigit = true;
+    document.elements = {text, code, other};
+    const auto copied = decodeElements(encodeElements(document.elements));
+    QVERIFY(copied);
+    const auto saved = encodeProject({document, {}, {}});
+    QVERIFY(saved);
+    const auto reopened = decodeProject(*saved);
+    QVERIFY(reopened);
+    for (const auto* elements : {&*copied, &reopened->document.elements}) {
+        QCOMPARE(elements->size(), 3);
+        QCOMPARE(elements->at(0).font, QChar(u'D'));
+        QCOMPARE(elements->at(0).fontHeight, 0);
+        QVERIFY(elements->at(0).variableField);
+        QVERIFY(elements->at(1).variableField);
+        QVERIFY(elements->at(1).code39CheckDigit);
+        QVERIFY(!elements->at(1).barcodeCheckDigit);
+        QVERIFY(elements->at(2).barcodeCheckDigit);
+        QVERIFY(elements->at(2).code39CheckDigit);
+    }
+}
+
+void ProjectTests::oldSnapshotsKeepVariableSourceAndCode39WithoutCheckDigit()
+{
+    const auto source = u"^XA^PW600^LL300^FO12,15^A0N,24,18^FVABC^FS^XZ"_s;
+    auto imported = fromZpl(source);
+    QVERIFY(imported && imported->visualEditable);
+    // Reproduce the old project: sourceZpl still contains ^FV but the
+    // editable model had only ^FD and used it for sourceSignature.
+    auto& text = imported->elements.front();
+    text.variableField = false;
+    text.sourceSignature = elementZpl(text);
+    const auto bytes = encodeProject({*imported, {}, {}});
+    QVERIFY(bytes);
+    auto project = QJsonDocument::fromJson(*bytes).object();
+    auto objects = project.value(u"objects"_s).toObject();
+    auto legacy = objects.value(u"elements"_s).toArray().first().toObject();
+    legacy.remove(u"font"_s);
+    legacy.remove(u"variableField"_s);
+    legacy.remove(u"code39CheckDigit"_s);
+    objects[u"elements"_s] = QJsonArray{legacy};
+    project[u"objects"_s] = objects;
+    auto decoded = decodeProject(QJsonDocument(project).toJson());
+    QVERIFY(decoded);
+    QCOMPARE(toZpl(decoded->document), source);
+    auto& restored = decoded->document.elements.front();
+    QCOMPARE(restored.font, QChar(u'0'));
+    QVERIFY(restored.variableField);
+    decoded->document.originalZpl.clear();
+    QCOMPARE(toZpl(decoded->document), source);
+    restored.x += 10;
+    QVERIFY(toZpl(decoded->document).contains(u"^FVABC"));
+
+    // Old Code 39 snapshots could contain a dormant flag left by Code 93.
+    legacy[u"barcodeCheckDigit"_s] = true;
+    for (const auto type : {ElementType::Code39, ElementType::Code93}) {
+        legacy[u"type"_s] = int(type);
+        objects[u"elements"_s] = QJsonArray{legacy};
+        const auto copied = decodeElements(QJsonDocument(objects).toJson());
+        QVERIFY(copied);
+        QVERIFY(!copied->front().variableField);
+        QVERIFY(copied->front().barcodeCheckDigit);
+        QVERIFY(!copied->front().code39CheckDigit);
+        if (type == ElementType::Code39) QVERIFY(elementZpl(copied->front()).contains(u"^B3N,N,"));
+    }
 }
 
 void ProjectTests::editableImportPreservesSourceTokens()

@@ -14,6 +14,7 @@ namespace Designer {
 struct ElementProperties {
     std::optional<int> x, y;
     std::optional<QString> text;
+    std::optional<QChar> font;
     std::optional<int> fontHeight, fontWidth, thickness, moduleWidth, threshold;
     std::optional<QChar> orientation;
     std::optional<bool> humanReadable, reverse, dither, graphicWhite;

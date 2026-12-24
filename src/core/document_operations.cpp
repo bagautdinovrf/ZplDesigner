@@ -1,4 +1,5 @@
 #include "document_operations.hpp"
+#include "design_internal.hpp"
 #include "eac_mark.hpp"
 
 #include <QSet>
@@ -78,7 +79,9 @@ bool validProperties(const Element& before, const ElementProperties& values)
             && static_cast<unsigned>(*values.eacStyle) <= static_cast<unsigned>(EacStyle::WhiteTransparent)))
         && (before.type != ElementType::Eac
             || ((!values.orientation || *values.orientation == u'N') && (!values.reverse || !*values.reverse)))
-        && number(values.fontHeight, before.fontHeight, 1, 512) && number(values.fontWidth, before.fontWidth, 0, 512)
+        && (!values.font || (before.type == ElementType::Text && Internal::supportedTextFont(*values.font)))
+        && number(values.fontHeight, before.fontHeight, before.type == ElementType::Text ? 0 : 1, 512)
+        && number(values.fontWidth, before.fontWidth, 0, 512)
         && number(values.thickness, before.thickness, 1, 4096) && number(values.moduleWidth, before.moduleWidth, 1, 10)
         && number(values.threshold, before.threshold, 0, 255) && character(values.orientation, before.orientation, u"NRIB")
         && character(values.diagonalDirection, before.diagonalDirection, u"LR") && number(values.blockWidth, before.blockWidth, 0, 4096)
@@ -100,6 +103,7 @@ bool updateProperties(Element& element, const ElementProperties& values)
         element.literalText = false;
         changed = true;
     }
+    changed |= assign(element.font, values.font);
     changed |= assign(element.fontHeight, values.fontHeight);
     changed |= assign(element.fontWidth, values.fontWidth);
     changed |= assign(element.thickness, values.thickness);
@@ -150,11 +154,12 @@ bool updateBarcodeOptions(Element& target, const Element& source)
     if (target.type != ElementType::MaxiCode)
         changed |= assign(target.useDefaultOrientation, source.useDefaultOrientation);
     if (isLinearBarcodeType(target.type)) {
-        if (target.type != ElementType::Code39 && target.type != ElementType::Codabar)
-            changed |= copyMembers(target, source, &Element::humanReadable, &Element::interpretationAbove);
+        changed |= copyMembers(target, source, &Element::humanReadable, &Element::interpretationAbove);
         if (target.type == ElementType::Code39 || target.type == ElementType::Codabar
             || target.type == ElementType::Interleaved2of5 || target.type == ElementType::Industrial2of5)
             changed |= assign(target.barcodeRatio, source.barcodeRatio);
+        if (target.type == ElementType::Code39)
+            changed |= assign(target.code39CheckDigit, source.code39CheckDigit);
         if (target.type == ElementType::Code93 || target.type == ElementType::Interleaved2of5)
             changed |= assign(target.barcodeCheckDigit, source.barcodeCheckDigit);
         if (target.type == ElementType::Code128)
@@ -224,10 +229,6 @@ OperationResult applyOperation(DesignDocument& document, const ChangeBarcodeType
     if (element.name == elementTypeName(element.type)) element.name = elementTypeName(request.type);
     element.type = request.type;
     if (request.type != ElementType::DataMatrix) element.gs1 = false;
-    if (request.type == ElementType::Code39 || request.type == ElementType::Codabar) {
-        element.humanReadable = false;
-        element.interpretationAbove = false;
-    }
     if (request.type == ElementType::MaxiCode) {
         element.orientation = u'N';
         element.useDefaultOrientation = false;
@@ -278,7 +279,7 @@ OperationResult applyOperation(DesignDocument& document, const UpdateSelectionPr
 {
     const auto& values = request.values;
     if (!within(values.moduleWidth, 1, 10) || !within(values.thickness, 1, 4096)
-        || !within(values.fontHeight, 1, 512) || !within(values.fontWidth, 0, 512)
+        || !within(values.fontHeight, 0, 512) || !within(values.fontWidth, 0, 512)
         || !within(values.blockWidth, 0, 4096) || !within(values.blockMaxLines, 1, 128)
         || !within(values.blockLineSpacing, -512, 512) || !within(values.blockHangingIndent, -4096, 4096))
         return std::unexpected(QStringLiteral("Общие параметры выделения превышают допустимые пределы."));

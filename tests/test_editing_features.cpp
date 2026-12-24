@@ -188,6 +188,14 @@ void EditingFeaturesTests::commonPropertyDraftSurvivesPreviewAndKeepsLargeThickn
     QVERIFY(result && *result);
     QCOMPARE(document.elements[0].thickness, 700);
     QCOMPARE(document.elements[1].fontHeight, 50);
+    // Zero is a real automatic height. A mixed selection uses a separate sentinel.
+    font->setValue(0);
+    panel.findChild<QPushButton*>(u"applySelectionProperties"_s)->click();
+    QCOMPARE(changes.fontHeight, std::optional<int>{0});
+    const auto reset = applyOperation(document, UpdateSelectionProperties{{shape.id, text.id}, changes});
+    QVERIFY(reset && *reset);
+    QCOMPARE(document.elements[1].fontHeight, 0);
+    QCOMPARE(document.elements[0].fontHeight, shape.fontHeight);
 }
 
 void EditingFeaturesTests::imageAspectRatioResize()

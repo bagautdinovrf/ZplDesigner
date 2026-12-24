@@ -28,6 +28,7 @@ struct Element {
     int width = 240;
     int height = 80;
     int thickness = 2;
+    QChar font = u'0';
     int fontHeight = 32;
     int fontWidth = 0;
     int blockWidth = 0;
@@ -51,6 +52,7 @@ struct Element {
     bool humanReadable = true;
     bool interpretationAbove = false;
     bool code128CheckDigit = false;
+    bool code39CheckDigit = false; // Mod 43 changes the encoded symbol, independent of the Code 93 caption.
     QChar code128Mode = u'A';
     // Codabar start and stop characters, written as ^BK k and l. The text
     // holds only data characters; a printer drops A-D found there.
@@ -83,6 +85,7 @@ struct Element {
     bool gs1 = false;
     QChar orientation = u'N';
     QString text = QStringLiteral("Text");
+    bool variableField = false; // Preserve ^FV on edits to a text or barcode field.
     // Escaped braces in a concrete field are printable data, not a template.
     bool literalText = false;
     QImage image;
@@ -137,6 +140,8 @@ void resizeTableGrid(Element& element, int rows, int columns);
 void setTableDimensions(Element& element, int width, int height);
 QList<Element> tableElements(const Element& table);
 Element makeElement(ElementType type, QPoint position = {40, 40});
+// Font dimensions before rotation, with ZPL defaults and matrix scaling applied.
+QSize effectiveFontSize(const Element& element);
 // Sizes are visible bounds in printer dots, after orientation. Text and barcode
 // parameters are adjusted; their raster previews are never stretched.
 Element resizedElement(const Element& element, QSize requestedSize, QSize currentRenderedSize);

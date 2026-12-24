@@ -192,7 +192,7 @@ bool sameGestureElement(const Element& before, const Element& after)
         && before.groupId == after.groupId && before.imageKeepAspectRatio == after.imageKeepAspectRatio
         && before.x == after.x && before.y == after.y
         && before.width == after.width && before.height == after.height
-        && before.fontHeight == after.fontHeight && before.fontWidth == after.fontWidth
+        && before.font == after.font && before.fontHeight == after.fontHeight && before.fontWidth == after.fontWidth
         && before.moduleWidth == after.moduleWidth && before.thickness == after.thickness
         && before.orientation == after.orientation && before.text == after.text && before.literalText == after.literalText
         && before.useDefaultOrientation == after.useDefaultOrientation
@@ -205,6 +205,8 @@ bool sameGestureElement(const Element& before, const Element& after)
         && before.blockJustification == after.blockJustification && before.code128Mode == after.code128Mode
         && before.codabarStart == after.codabarStart && before.codabarStop == after.codabarStop
         && before.interpretationAbove == after.interpretationAbove
+        && before.barcodeCheckDigit == after.barcodeCheckDigit
+        && before.code39CheckDigit == after.code39CheckDigit
         && before.code128CheckDigit == after.code128CheckDigit && before.barcodeRatio == after.barcodeRatio
         && before.threshold == after.threshold && before.dither == after.dither
         && before.eacStyle == after.eacStyle
@@ -216,10 +218,10 @@ QRect pendingRenderedBounds(const Element& before, const Element& after, QRect b
     qreal horizontal = 1.0;
     qreal vertical = 1.0;
     if (after.type == ElementType::Text) {
-        const int beforeWidth = before.fontWidth > 0 ? before.fontWidth : before.fontHeight;
-        const int afterWidth = after.fontWidth > 0 ? after.fontWidth : after.fontHeight;
-        horizontal = qreal(afterWidth) / std::max(1, beforeWidth);
-        vertical = qreal(after.fontHeight) / std::max(1, before.fontHeight);
+        const auto oldCell = effectiveFontSize(before);
+        const auto newCell = effectiveFontSize(after);
+        horizontal = qreal(newCell.width()) / std::max(1, oldCell.width());
+        vertical = qreal(newCell.height()) / std::max(1, oldCell.height());
     } else if (isLinearBarcodeType(after.type)) {
         horizontal = qreal(after.moduleWidth) / std::max(1, before.moduleWidth);
         const int logicalHeight = before.orientation == u'R' || before.orientation == u'B'
@@ -322,6 +324,8 @@ void LabelCanvas::syncDocument(const DesignDocument& document)
             const bool renderedSize = next.type == ElementType::Text || isBarcodeType(next.type);
             if (next.type == previous.type && next.text == previous.text
                 && effectiveNext.orientation == previous.orientation && next.humanReadable == previous.humanReadable
+                && next.interpretationAbove == previous.interpretationAbove && next.barcodeCheckDigit == previous.barcodeCheckDigit
+                && next.code39CheckDigit == previous.code39CheckDigit
                 && next.baselineOrigin == previous.baselineOrigin && next.originJustification == previous.originJustification
                 && (next.originJustification >= 0 || document.defaultJustification == m_document.defaultJustification)
                 && next.gs1 == previous.gs1

@@ -30,7 +30,8 @@ QString validateElement(const Element& element, bool preservePlaceholders, int d
     if (!safeCoordinate(element.x) || !safeCoordinate(element.y)
         || !safeSize(element.width, element.height))
         return u"Координаты или размер элемента превышают предел 4096 точек."_s;
-    if (element.fontHeight < 1 || element.fontHeight > 512 || element.fontWidth < 0
+    if (!supportedTextFont(element.font) || element.fontHeight < (element.type == ElementType::Text ? 0 : 1)
+        || element.fontHeight > 512 || element.fontWidth < 0
         || element.fontWidth > 512 || element.thickness < 1 || element.thickness > 4096
         || element.moduleWidth < 1 || element.moduleWidth > 10
         || element.text.size() > maximumField)
@@ -42,10 +43,6 @@ QString validateElement(const Element& element, bool preservePlaceholders, int d
         || element.characterSpacing < -10 || element.characterSpacing > 9999
         || !QStringView{u"LR"}.contains(element.diagonalDirection))
         return u"Недопустимые параметры начала поля, направления текста, интервала или диагонали."_s;
-    if (element.type == ElementType::Text
-        && (2 * qint64(std::max(element.fontHeight, element.fontWidth)) + std::abs(element.characterSpacing))
-            * element.fontHeight * std::max<qsizetype>(1, element.text.size()) > maximumPixels)
-        return u"Текст с выбранным интервалом превышает безопасный размер изображения."_s;
     if (element.blockWidth < 0 || element.blockWidth > maximumSide
         || element.blockMaxLines < 1 || element.blockMaxLines > 128
         || std::abs(qint64(element.blockLineSpacing)) > 512
@@ -116,21 +113,18 @@ QString validateElement(const Element& element, bool preservePlaceholders, int d
         const auto names = requiredValueParameters(element.text);
         if (!names) return names.error();
     }
-    if (element.type == ElementType::Text
-        && qint64(std::max(element.fontHeight, element.fontWidth))
-            * element.fontHeight * std::max<qsizetype>(1, element.text.size()) > maximumPixels / 2)
-        return u"Текст слишком велик для безопасного рендеринга."_s;
-    if (isLinearBarcodeType(element.type)
-        && qint64(element.text.size() + 8) * 11 * element.moduleWidth * (element.height + 160) > maximumPixels)
-        return u"Штрихкод слишком велик для безопасного рендеринга."_s;
     // Template values are checked after substitution, before printing.
     const bool concreteText = !preservePlaceholders || element.literalText
         || (!element.text.contains(u"{{") && !element.text.contains(u"[["));
     const auto onlyCharacters = [&](QStringView allowed) {
         return !element.text.isEmpty() && std::ranges::all_of(element.text, [allowed](QChar ch) { return allowed.contains(ch); });
     };
-    if (element.type == ElementType::Code39 && concreteText && !onlyCharacters(u"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. "))
-        return u"Code 39: доступные символы — цифры, A–Z, пробел, дефис и точка."_s;
+    if (element.type == ElementType::Code39 && concreteText) {
+        if (!onlyCharacters(u"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%"))
+            return u"Code 39: допустимы цифры, A–Z, пробел и знаки - . $ / + %."_s;
+        if (element.text.startsWith(u"+$") || element.text.startsWith(u"-$"))
+            return u"Переключение расширенного режима Code 39 через +$ или -$ не поддерживается."_s;
+    }
     // QtZpl, Labelary and printers take start/stop only from ^BK k and l and
     // drop other characters with codabar-data-ignored.
     if (element.type == ElementType::Codabar) {
@@ -140,19 +134,30 @@ QString validateElement(const Element& element, bool preservePlaceholders, int d
             return u"Codabar: в данных допустимы только цифры и - $ : / . +. Старт и стоп A–D задаются "
                    u"параметрами кода (^BK k,l); другие символы данных принтер пропускает."_s;
     }
-    // QtZpl reports barcode-interpretation-pending instead of drawing these
-    // captions (canary: code39CaptionStillPendingInQtZpl).
-    if ((element.type == ElementType::Code39 || element.type == ElementType::Codabar)
-        && (element.humanReadable || element.interpretationAbove))
-        return u"Подпись Code 39/Codabar пока не поддерживается QtZpl; добавьте отдельный текст."_s;
     if (element.type == ElementType::Image
         && (element.image.isNull() || !safeSize(element.image.width(), element.image.height())))
         return u"Изображение отсутствует или превышает предел 4096 × 4096."_s;
     return {};
 }
 
-// Check dimensions before entering the renderer, including dimensions of temporary
-// field images. The library itself intentionally accepts larger printer labels.
+// Product limits on input. QtZpl checks actual temporary raster dimensions
+// at allocation time, including captions, text blocks and reverse masks.
+QString validateAnalysis(const QtZpl::AnalysisResult& analysis)
+{
+    // Text safety is evaluated with the interpreter's actual ^CF/^A and ^FS
+    // scope, including fields on pages that have not been previewed yet.
+    for (const auto& diagnostic : analysis.diagnostics)
+        if (diagnostic.code == u"text-size") return diagnosticText(diagnostic);
+    for (const auto& field : analysis.fields) {
+        const auto& code = field.settings.resolvedBarcode;
+        if (code && (code->symbology == QtZpl::Symbology::QrCode || code->symbology == QtZpl::Symbology::DataMatrix)
+            && code->moduleWidth > 10)
+            return QStringLiteral("Размер модуля QR или DataMatrix превышает 10 точек в позиции %1.")
+                .arg(field.payloadSpan.start);
+    }
+    return {};
+}
+
 QString validateParsed(const QtZpl::Document& parsed, qsizetype* errorOffset)
 {
     if (errorOffset) *errorOffset = -1;
@@ -184,12 +189,6 @@ QString validateParsed(const QtZpl::Document& parsed, qsizetype* errorOffset)
             if (errorOffset) *errorOffset = label.commands()[2400].sourceSpan.start;
             return u"Слишком много команд: предел MVP — 2400 на этикетку."_s;
         }
-        int fontHeight = 30;
-        int fontWidth = 0;
-        int barcodeModule = 2;
-        int barcodeHeight = 10;
-        int characterSpacing = 0;
-        bool pendingBarcode = false;
         for (const auto& command : label.commands()) {
             bool safe = true;
             std::visit([&](const auto& value) {
@@ -203,24 +202,15 @@ QString validateParsed(const QtZpl::Document& parsed, qsizetype* errorOffset)
                     safe = safeCoordinate(value.dots);
                 else if constexpr (std::is_same_v<T, QtZpl::FieldParameter>) {
                     safe = value.spacing >= -10 && value.spacing <= 9999 && QStringView{u"HVR"}.contains(value.direction);
-                    characterSpacing = value.spacing;
-                }
-                else if constexpr (std::is_same_v<T, QtZpl::FieldSeparator>) characterSpacing = 0;
-                else if constexpr (std::is_same_v<T, QtZpl::ScalableFont> || std::is_same_v<T, QtZpl::ChangeFont>) {
+                } else if constexpr (std::is_same_v<T, QtZpl::ScalableFont> || std::is_same_v<T, QtZpl::ChangeFont>) {
                     safe = value.height >= 0 && value.height <= 512 && value.width >= 0 && value.width <= 512;
-                    fontHeight = std::max(30, value.height);
-                    fontWidth = value.width;
                 } else if constexpr (std::is_same_v<T, QtZpl::FieldBlock>) {
                     safe = value.width > 0 && value.width <= maximumSide && value.maxLines > 0
                         && value.maxLines <= 128 && std::abs(qint64(value.lineSpacing)) <= 512
-                        && std::abs(qint64(value.hangingIndent)) <= maximumSide
-                        && qint64(value.width) * value.maxLines
-                            * (fontHeight + std::max(0, value.lineSpacing) + 64) <= maximumPixels;
+                        && std::abs(qint64(value.hangingIndent)) <= maximumSide;
                 } else if constexpr (std::is_same_v<T, QtZpl::BarcodeDefault>) {
                     safe = value.moduleWidth >= 1 && value.moduleWidth <= 10 && value.height >= 0
                         && value.height <= 1024 && value.wideToNarrowRatio > 0 && value.wideToNarrowRatio <= 10;
-                    barcodeModule = value.moduleWidth;
-                    barcodeHeight = value.height;
                 } else if constexpr (std::is_same_v<T, QtZpl::GraphicBox> || std::is_same_v<T, QtZpl::GraphicEllipse>
                                      || std::is_same_v<T, QtZpl::GraphicDiagonal>) {
                     safe = value.width >= 0 && value.width <= maximumSide && value.height >= 0
@@ -238,40 +228,15 @@ QString validateParsed(const QtZpl::Document& parsed, qsizetype* errorOffset)
                     // of the declared size checked above, and every render applies
                     // the maximumGraphicBytes budget to all decoded graphics.
                 } else if constexpr (std::is_same_v<T, QtZpl::Barcode>) {
-                    pendingBarcode = true;
-                    // Parameters have symbology-specific meanings. Bound every numeric
-                    // parameter; stricter checks below cover matrix module multipliers.
+                    // Bound raw numeric inputs independently of parameter position.
+                    // QtZpl owns defaults, ^BY and the meaning of omitted values.
                     for (const auto& parameter : value.parameters) {
                         bool numeric = false;
                         const qlonglong number = parameter.toLongLong(&numeric);
                         if (numeric && (number < 0 || number > 1024)) safe = false;
                     }
-                    if (value.symbology == u"BQ") {
-                        const int module = value.parameters.value(2, u"2"_s).toInt();
-                        safe = safe && module >= 1 && module <= 10;
-                    } else if (value.symbology == u"BX") {
-                        const int module = value.parameters.value(1, u"3"_s).toInt();
-                        safe = safe && module >= 1 && module <= 10;
-                    } else if (value.symbology == u"B7") {
-                        const int rowHeight = value.parameters.size() > 1 && !value.parameters[1].isEmpty()
-                            ? value.parameters[1].toInt() : barcodeModule * 3;
-                        safe = safe && rowHeight > 0
-                            && qint64(581) * barcodeModule * 90 * rowHeight <= maximumPixels;
-                    } else {
-                        bool ok = false;
-                        const int heightIndex = value.symbology == u"B3" || value.symbology == u"BK" ? 2 : 1;
-                        const int height = value.parameters.value(heightIndex).toInt(&ok);
-                        if (ok) barcodeHeight = height;
-                    }
                 } else if constexpr (std::is_same_v<T, QtZpl::FieldData>) {
                     safe = value.data.size() <= maximumField;
-                    if (pendingBarcode)
-                        safe = safe && qint64(value.data.size() + 8) * 18 * barcodeModule
-                            * (std::max(1, barcodeHeight) + 160) <= maximumPixels;
-                    else
-                        safe = safe && (2 * qint64(std::max(fontHeight, fontWidth)) + std::abs(characterSpacing)) * fontHeight
-                            * std::max<qsizetype>(1, value.data.size()) <= maximumPixels;
-                    pendingBarcode = false;
                 }
             }, command.payload);
             if (!safe) {
@@ -325,7 +290,14 @@ std::expected<void, QString> validateTemplate(const TemplateSource& templateSour
     if (!parsed) return std::unexpected(parsed.error().message);
     const QString error = validateParsed(*parsed);
     if (!error.isEmpty()) return std::unexpected(error);
-    if (!preservePlaceholders) {
+    if (preservePlaceholders) {
+        // Preserve the original source even if the interpreter exhausted its
+        // diagnostics budget. A raster export still requires a successful render.
+        if (const auto analysis = analyzeZpl(*parsed, document.dpi)) {
+            const QString limit = validateAnalysis(*analysis);
+            if (!limit.isEmpty()) return std::unexpected(limit);
+        }
+    } else {
         const auto rendered = checkedRender(source, document.dpi);
         if (!rendered) return std::unexpected(rendered.error());
         for (const auto& diagnostic : rendered->diagnostics)

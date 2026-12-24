@@ -27,6 +27,29 @@
 #include <utility>
 
 namespace Designer {
+namespace {
+QSize resizeSteps(const Element& element, QSize size, QChar defaultOrientation)
+{
+    if (element.type == ElementType::Eac) {
+        const int unit = eacGridUnits(element.eacStyle);
+        return {unit, unit};
+    }
+    if (element.type != ElementType::Text || (element.font != u'B' && element.font != u'D'))
+        return {1, 1};
+
+    // One arrow step changes the magnification of the entire rendered text
+    // by one native matrix, even when either ^A dimension is automatic.
+    auto native = element;
+    native.fontHeight = native.fontWidth = 0;
+    const auto base = effectiveFontSize(native);
+    const auto cell = effectiveFontSize(element);
+    QSize multiple(cell.width() / base.width(), cell.height() / base.height());
+    const QChar orientation = element.useDefaultOrientation ? defaultOrientation : element.orientation;
+    if (orientation == u'R' || orientation == u'B') multiple.transpose();
+    return {std::max(1, qRound(qreal(size.width()) / multiple.width())),
+            std::max(1, qRound(qreal(size.height()) / multiple.height()))};
+}
+} // namespace
 
 PropertiesPanel::PropertiesPanel(DocumentSession* session, PreviewCoordinator* previews,
                                  ElementSelection* selection, QWidget* parent)
@@ -72,6 +95,14 @@ PropertiesPanel::PropertiesPanel(DocumentSession* session, PreviewCoordinator* p
     barcodeType_->setObjectName(QStringLiteral("barcodeType"));
     contentLayout->insertWidget(1, propertyField(QStringLiteral("Тип кода"), barcodeType_, contentSection));
     connect(barcodeType_, &QComboBox::currentIndexChanged, this, &PropertiesPanel::editBarcodeType);
+    textFont_ = new QComboBox(properties);
+    textFont_->setObjectName(QStringLiteral("textFont"));
+    textFont_->addItem(QStringLiteral("0 — масштабируемый"), QStringLiteral("0"));
+    for (QChar name : QStringView{u"ABD"})
+        textFont_->addItem(QStringLiteral("%1 — растровый").arg(name), QString(name));
+    textFont_->setToolTip(QStringLiteral("Для кириллицы используйте шрифт 0. В шрифтах A, B и D русские буквы останутся пустыми."));
+    contentLayout->insertWidget(1, propertyField(QStringLiteral("Шрифт принтера"), textFont_, contentSection));
+    connect(textFont_, &QComboBox::currentIndexChanged, this, &PropertiesPanel::editProperties);
     eacStyle_ = new QComboBox(properties);
     eacStyle_->setObjectName(QStringLiteral("eacStyle"));
     eacStyle_->addItem(QStringLiteral("Чёрный на белом"), static_cast<int>(EacStyle::BlackOnWhite));
@@ -115,7 +146,9 @@ PropertiesPanel::PropertiesPanel(DocumentSession* session, PreviewCoordinator* p
     gs1Status_ = new QLabel(properties); gs1Status_->setWordWrap(true);
     gs1Status_->setObjectName(QStringLiteral("gs1Status")); primaryRow(gs1Status_);
     connect(gs1Builder_, &QPushButton::clicked, this, &PropertiesPanel::gs1Requested);
-    fontHeight_ = dotSpin(QStringLiteral("fontHeight"), 1, 512, properties); contentGrid->addWidget(propertyField(QStringLiteral("Высота шрифта, dots"), fontHeight_, contentSection), 1, 0);
+    fontHeight_ = dotSpin(QStringLiteral("fontHeight"), 0, 512, properties);
+    fontHeight_->setSpecialValueText(QStringLiteral("Авто"));
+    contentGrid->addWidget(propertyField(QStringLiteral("Высота шрифта, dots"), fontHeight_, contentSection), 1, 0);
     fontWidth_ = dotSpin(QStringLiteral("fontWidth"), 0, 512, properties); fontWidth_->setSpecialValueText(QStringLiteral("Авто"));
     form->addRow(QStringLiteral("Ширина букв"), fontWidth_);
     blockWidth_ = dotSpin(QStringLiteral("blockWidth"), 0, 4096, properties);
@@ -149,6 +182,9 @@ PropertiesPanel::PropertiesPanel(DocumentSession* session, PreviewCoordinator* p
     };
     codabarCharacter(codabarStart_, QStringLiteral("codabarStart"), QStringLiteral("Старт Codabar"));
     codabarCharacter(codabarStop_, QStringLiteral("codabarStop"), QStringLiteral("Стоп Codabar"));
+    readable_ = new QCheckBox(QStringLiteral("Показывать подпись"), properties);
+    readable_->setObjectName(QStringLiteral("humanReadable"));
+    form->addRow(readable_);
     interpretationAbove_ = new QCheckBox(QStringLiteral("Подпись над кодом"), properties);
     interpretationAbove_->setObjectName(QStringLiteral("interpretationAbove"));
     form->addRow(interpretationAbove_);
@@ -158,7 +194,6 @@ PropertiesPanel::PropertiesPanel(DocumentSession* session, PreviewCoordinator* p
     for (const auto& pair : {qMakePair("0°", 'N'), qMakePair("90°", 'R'), qMakePair("180°", 'I'), qMakePair("270°", 'B')})
         orientation_->addItem(QString::fromUtf8(pair.first), QString(QChar::fromLatin1(pair.second)));
     contentGrid->addWidget(propertyField(QStringLiteral("Поворот"), orientation_, contentSection), 1, 1);
-    readable_ = new QCheckBox(QStringLiteral("Текст под штрихкодом"), properties); form->addRow(readable_);
     reverse_ = new QCheckBox(QStringLiteral("Инверсия поля"), properties); form->addRow(reverse_);
     whiteGraphic_ = new QCheckBox(QStringLiteral("Белая фигура"), properties);
     whiteGraphic_->setObjectName(QStringLiteral("whiteGraphic")); form->addRow(whiteGraphic_);
@@ -238,7 +273,13 @@ PropertiesPanel::PropertiesPanel(DocumentSession* session, PreviewCoordinator* p
     };
     connect(width_, &QSpinBox::valueChanged, this, [resizeProperty](int value) { resizeProperty(true, value); });
     connect(height_, &QSpinBox::valueChanged, this, [resizeProperty](int value) { resizeProperty(false, value); });
-    connect(content_, &QPlainTextEdit::textChanged, this, &PropertiesPanel::editProperties);
+    // QPlainTextEdit normalizes line endings and non-breaking spaces.
+    // Only an actual content edit may replace the imported field data.
+    connect(content_, &QPlainTextEdit::textChanged, this, [this] {
+        if (!canEditProperties()) return;
+        emit editRequested(UpdateText{session_->document().elements[selected_].id, content_->toPlainText()},
+                           QStringLiteral("Изменить свойства"));
+    });
     connect(orientation_, &QComboBox::currentIndexChanged, this, &PropertiesPanel::editProperties);
     connect(blockAlignment_, &QComboBox::currentIndexChanged, this, &PropertiesPanel::editProperties);
     connect(code128Mode_, &QComboBox::currentIndexChanged, this, &PropertiesPanel::editProperties);
@@ -285,12 +326,14 @@ void PropertiesPanel::refresh() {
         const bool eac = e.type == ElementType::Eac;
         const int minimumSize = eac ? eacMinimumSize(session_->document().dpi, e.eacStyle) : 1;
         width_->setMinimum(minimumSize); height_->setMinimum(minimumSize);
-        width_->setSingleStep(eac ? eacGridUnits(e.eacStyle) : 1);
-        height_->setSingleStep(eac ? eacGridUnits(e.eacStyle) : 1);
+        const auto steps = resizeSteps(e, size, session_->document().defaultOrientation);
+        width_->setSingleStep(steps.width());
+        height_->setSingleStep(steps.height());
         x_->setValue(e.x); y_->setValue(e.y); width_->setValue(size.width()); height_->setValue(size.height());
         eacStyle_->setCurrentIndex(eacStyle_->findData(static_cast<int>(e.eacStyle)));
         if (content_->toPlainText() != e.text) content_->setPlainText(e.text);
         content_->setFixedHeight(e.text.contains(u'\n') || e.blockWidth > 0 ? 90 : 30);
+        textFont_->setCurrentIndex(textFont_->findData(QString(e.font)));
         fontHeight_->setValue(e.fontHeight); fontWidth_->setValue(e.fontWidth); thickness_->setValue(e.thickness);
         module_->setValue(e.moduleWidth); threshold_->setValue(e.threshold);
         orientation_->setCurrentIndex(orientation_->findData(QString(e.orientation)));
@@ -358,6 +401,7 @@ void PropertiesPanel::refresh() {
             else gs1Status_->setText(e.gs1 ? QStringLiteral("Поля GS1 корректны. FNC1 и разделители добавляются автоматически.")
                                           : QStringLiteral("В данных можно использовать {{имя}} и [[имя]]."));
         }
+        setPropertyRowVisible(form, textFont_, text);
         setPropertyRowVisible(form, fontHeight_, text); setPropertyRowVisible(form, fontWidth_, text);
         setPropertyRowVisible(form, blockWidth_, text);
         for (QWidget* widget : {static_cast<QWidget*>(blockLines_), static_cast<QWidget*>(blockSpacing_),
@@ -366,8 +410,8 @@ void PropertiesPanel::refresh() {
         setPropertyRowVisible(form, code128Mode_, e.type == ElementType::Code128);
         setPropertyRowVisible(form, codabarStart_, e.type == ElementType::Codabar);
         setPropertyRowVisible(form, codabarStop_, e.type == ElementType::Codabar);
-        setPropertyRowVisible(form, interpretationAbove_, isLinearBarcodeType(e.type) && e.humanReadable
-            && e.type != ElementType::Codabar && e.type != ElementType::Code39);
+        setPropertyRowVisible(form, readable_, isLinearBarcodeType(e.type));
+        setPropertyRowVisible(form, interpretationAbove_, isLinearBarcodeType(e.type) && e.humanReadable);
         setPropertyRowVisible(form, thickness_, !text && !code && !image && !table && !eac);
         setPropertyRowVisible(form, whiteGraphic_, !text && !code && !image && !table && !eac);
         setPropertyRowVisible(form, diagonalDirection_, e.type == ElementType::Diagonal);
@@ -375,8 +419,6 @@ void PropertiesPanel::refresh() {
         setPropertyRowVisible(form, module_, code && e.type != ElementType::MaxiCode);
         setPropertyRowVisible(form, orientation_, (text || code) && e.type != ElementType::MaxiCode);
         orientation_->setEnabled(!e.useDefaultOrientation);
-        setPropertyRowVisible(form, readable_, isLinearBarcodeType(e.type)
-            && e.type != ElementType::Codabar && e.type != ElementType::Code39);
         setPropertyRowVisible(form, qrCorrection_, e.type == ElementType::QrCode);
         setPropertyRowVisible(form, qrPayload_, e.type == ElementType::QrCode);
         setPropertyRowVisible(form, tableEdit_, table);
@@ -397,6 +439,11 @@ void PropertiesPanel::refresh() {
             : eac ? QStringLiteral("Ширина и высота изменяются вместе. Минимальный размер зависит от DPI печати.")
             : e.type == ElementType::Circle ? QStringLiteral("Ширина и высота задают один диаметр.")
             : QStringLiteral("Меняйте размеры здесь или тяните маркеры рамки на холсте."));
+        if (text) {
+            const auto cell = effectiveFontSize(e);
+            sizeHint_->setText(sizeHint_->text() + QStringLiteral("\nЯчейка шрифта %1 — %2 × %3 dots.")
+                .arg(e.font).arg(cell.width()).arg(cell.height()));
+        }
         sizeHint_->setText(sizeHint_->text() + QStringLiteral("\nФактически: %1 × %2 dots = %3 × %4 мм.")
             .arg(size.width()).arg(size.height()).arg(size.width() * 25.4 / session_->document().dpi, 0, 'f', 3)
             .arg(size.height() * 25.4 / session_->document().dpi, 0, 'f', 3));
@@ -413,8 +460,13 @@ void PropertiesPanel::editBarcodeType() {
 }
 
 
+bool PropertiesPanel::canEditProperties() const {
+    return !updating_ && selected_ >= 0 && selected_ < session_->document().elements.size()
+        && session_->document().visualEditable && selectedIndices().size() == 1 && !selectionLocked();
+}
+
 void PropertiesPanel::editProperties() {
-    if (updating_ || selectionLocked() || selectedIndices().size() != 1 || !session_->document().visualEditable || selected_ < 0 || selected_ >= session_->document().elements.size()) return;
+    if (!canEditProperties()) return;
     ElementProperties e;
     e.x = x_->value(); e.y = y_->value();
     if (session_->document().elements[selected_].type == ElementType::Eac) {
@@ -423,7 +475,9 @@ void PropertiesPanel::editProperties() {
             QStringLiteral("Изменить свойства EAC"));
         return;
     }
-    e.text = content_->toPlainText(); e.fontHeight = fontHeight_->value(); e.fontWidth = fontWidth_->value();
+    e.fontHeight = fontHeight_->value(); e.fontWidth = fontWidth_->value();
+    if (session_->document().elements[selected_].type == ElementType::Text && textFont_->currentIndex() >= 0)
+        e.font = textFont_->currentData().toString().front();
     e.thickness = thickness_->value(); e.moduleWidth = module_->value(); e.threshold = threshold_->value();
     e.orientation = orientation_->currentData().toString().at(0);
     e.humanReadable = readable_->isChecked(); e.reverse = reverse_->isChecked(); e.dither = dither_->isChecked();

@@ -313,7 +313,11 @@ void TableBarcodeTest::extendedBarcodeOptionsRoundTrip()
     maxi.maxiCodeMode = 5; maxi.maxiCodePosition = 2; maxi.maxiCodeTotal = 3; examples.append(maxi);
     auto code93 = makeElement(ElementType::Code93);
     code93.barcodeCheckDigit = true; examples.append(code93);
+    auto code39 = makeElement(ElementType::Code39);
+    code39.humanReadable = true; code39.interpretationAbove = true;
+    code39.code39CheckDigit = true; code39.text = u"AB/CD $+%-"_s; examples.append(code39);
     auto codabar = makeElement(ElementType::Codabar);
+    codabar.humanReadable = true; codabar.interpretationAbove = true; codabar.barcodeRatio = 2.5;
     codabar.codabarStart = u'C'; codabar.codabarStop = u'D'; codabar.text = u"1-2$3:4/5.6+7"_s; examples.append(codabar);
     for (const auto& code : examples) {
         DesignDocument document; document.elements = {code};
@@ -359,9 +363,18 @@ void TableBarcodeTest::labelaryReferenceAcceptance_data()
 {
     QTest::addColumn<QString>("fixture");
     for (const auto fixture : {u"extensions/ba-n", u"extensions/b2-n", u"extensions/bi-n",
+             u"barcode-semantics/b3-alphabet", u"barcode-semantics/b3-mod43", u"barcode-semantics/b3-symbols",
+             u"barcode-semantics/b3-caption", u"barcode-semantics/bk-caption",
+             u"barcode-semantics/b3-fractional", u"barcode-semantics/bk-fractional",
              u"databar/type1-m1-h25", u"micropdf417/mode-00", u"aztec/hello",
              u"maxicode-extended/mode4", u"pdf417-truncated/rotation-n", u"datamatrix-rectangular/8x32-n"})
         QTest::newRow(qPrintable(QString(fixture))) << QString(fixture);
+    for (const auto* symbol : {u"b3", u"bk"}) {
+        for (const QChar orientation : QStringView{u"nrib"}) {
+            const auto fixture = u"barcode-semantics/%1-caption-%2"_s.arg(QString(symbol)).arg(orientation);
+            QTest::newRow(qPrintable(fixture)) << fixture;
+        }
+    }
 }
 
 void TableBarcodeTest::labelaryReferenceAcceptance()
@@ -376,6 +389,7 @@ void TableBarcodeTest::labelaryReferenceAcceptance()
     auto imported = fromZpl(source);
     QVERIFY2(imported.has_value(), qPrintable(imported ? QString{} : imported.error()));
     QVERIFY2(imported->visualEditable, qPrintable(imported->importNotes.join(u'\n')));
+    QCOMPARE(toZpl(*imported), source);
     // Acceptance tests regenerated Designer output against Labelary pixels,
     // rather than feeding the original fixture back into the same renderer.
     imported->originalZpl.clear(); imported->sourcePreamble.clear();

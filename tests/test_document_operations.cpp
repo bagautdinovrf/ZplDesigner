@@ -13,6 +13,10 @@ class DocumentOperationTests final : public QObject {
 private slots:
     void barcodeChangePreservesPayloadAndSource();
     void barcodeConstraints();
+    void editableLinearCaptionsAndCode39CheckDigit();
+    void code39Mod43IsIndependentOfCode93Caption();
+    void fontChangesAndAutomaticDimensions();
+    void fontScalingUsesEffectiveDimensions();
     void rejectsIneligibleBarcodeChanges();
     void propertiesAreAtomicAndKeepIntermediateText();
     void textAndPropertiesNoopPreserveImportedSource();
@@ -86,8 +90,8 @@ void DocumentOperationTests::barcodeConstraints()
         QVERIFY(result && *result);
         const auto& after = document.elements.front();
         QCOMPARE(after.name, elementTypeName(type));
-        QVERIFY(!after.humanReadable);
-        QVERIFY(!after.interpretationAbove);
+        QVERIFY(after.humanReadable);
+        QVERIFY(after.interpretationAbove);
     }
     auto matrix = makeElement(ElementType::DataMatrix);
     matrix.orientation = u'R';
@@ -119,6 +123,104 @@ void DocumentOperationTests::barcodeConstraints()
     QCOMPARE(document.elements.front().text, codabar.text);
     options.codabarStop = u'X';
     QVERIFY(!applyOperation(document, UpdateElementContent{codabar.id, options}).has_value());
+}
+
+void DocumentOperationTests::editableLinearCaptionsAndCode39CheckDigit()
+{
+    for (const auto type : {ElementType::Code39, ElementType::Codabar}) {
+        DesignDocument document;
+        auto code = makeElement(type);
+        code.variableField = true;
+        document.elements = {code};
+        auto options = code;
+        options.humanReadable = true;
+        options.interpretationAbove = true;
+        options.code39CheckDigit = true;
+        options.barcodeCheckDigit = true;
+        options.variableField = false;
+        const auto result = applyOperation(document, UpdateElementContent{code.id, options});
+        QVERIFY2(result && *result, result ? "No change" : qPrintable(result.error()));
+        const auto& changed = document.elements.front();
+        QVERIFY(changed.humanReadable && changed.interpretationAbove && changed.variableField);
+        QCOMPARE(changed.code39CheckDigit, type == ElementType::Code39);
+        QVERIFY(!changed.barcodeCheckDigit);
+        const auto noop = applyOperation(document, UpdateElementContent{code.id, options});
+        QVERIFY(noop && !*noop);
+    }
+}
+
+void DocumentOperationTests::code39Mod43IsIndependentOfCode93Caption()
+{
+    DesignDocument document;
+    auto code = makeElement(ElementType::Code93);
+    code.text = u"ABC"_s;
+    code.barcodeCheckDigit = true;
+    document.elements = {code};
+    QVERIFY(applyOperation(document, ChangeBarcodeType{code.id, ElementType::Code39}).value_or(false));
+    QVERIFY(elementZpl(document.elements.front()).contains(u"^B3N,N,"));
+    auto options = document.elements.front();
+    options.code39CheckDigit = true;
+    QVERIFY(applyOperation(document, UpdateElementContent{code.id, options}).value_or(false));
+    QVERIFY(elementZpl(document.elements.front()).contains(u"^B3N,Y,"));
+    QVERIFY(applyOperation(document, ChangeBarcodeType{code.id, ElementType::Code93}).value_or(false));
+    QVERIFY(document.elements.front().barcodeCheckDigit);
+    options = document.elements.front();
+    options.barcodeCheckDigit = false;
+    QVERIFY(applyOperation(document, UpdateElementContent{code.id, options}).value_or(false));
+    QVERIFY(applyOperation(document, ChangeBarcodeType{code.id, ElementType::Code39}).value_or(false));
+    QVERIFY(elementZpl(document.elements.front()).contains(u"^B3N,Y,"));
+    QVERIFY(!document.elements.front().barcodeCheckDigit);
+}
+
+void DocumentOperationTests::fontChangesAndAutomaticDimensions()
+{
+    DesignDocument document;
+    auto text = makeElement(ElementType::Text);
+    text.variableField = true;
+    const auto other = makeElement(ElementType::Text);
+    document.elements = {text, other};
+    ElementProperties properties;
+    properties.font = u'B';
+    properties.fontHeight = 0;
+    QVERIFY(applyOperation(document, UpdateElementProperties{text.id, properties}).value_or(false));
+    QCOMPARE(document.elements[0].font, QChar(u'B'));
+    QCOMPARE(effectiveFontSize(document.elements[0]), QSize(7, 11));
+    QVERIFY(document.elements[0].variableField);
+    properties.font = u'X';
+    properties.x = 100;
+    QVERIFY(!applyOperation(document, UpdateElementProperties{text.id, properties}));
+    QCOMPARE(document.elements[0].x, text.x);
+    SelectionPropertyValues common;
+    common.fontHeight = 0;
+    QVERIFY(applyOperation(document, UpdateSelectionProperties{{text.id, other.id}, common}).value_or(false));
+    QCOMPARE(document.elements[1].fontHeight, 0);
+    QCOMPARE(effectiveFontSize(document.elements[1]), QSize(30, 30));
+}
+
+void DocumentOperationTests::fontScalingUsesEffectiveDimensions()
+{
+    auto text = makeElement(ElementType::Text);
+    text.fontHeight = 0;
+    text.fontWidth = 0;
+    for (const QChar font : QStringView{u"0ABD"}) {
+        text.font = font;
+        const QSize current = effectiveFontSize(text);
+        const auto wide = resizedElement(text, {200, 100}, {100, 100});
+        QCOMPARE(effectiveFontSize(wide), QSize(current.width() * 2, current.height()));
+        const auto tall = resizedElement(text, {100, 200}, {100, 100});
+        QCOMPARE(effectiveFontSize(tall), QSize(current.width(), current.height() * 2));
+        const auto scaled = scaledElement(text, 3.0, 2.0);
+        QCOMPARE(effectiveFontSize(scaled), current * 2);
+        QCOMPARE(scaled.fontWidth, 0);
+    }
+    text.font = u'D';
+    text.fontWidth = 19;
+    const auto doubled = resizedElement(text, {200, 200}, {100, 100});
+    QCOMPARE(doubled.fontHeight, 0);
+    QCOMPARE(effectiveFontSize(doubled), QSize(40, 72));
+    const auto same = resizedElement(text, {101, 100}, {100, 100});
+    QCOMPARE(same.fontWidth, 19);
+    QCOMPARE(same.fontHeight, 0);
 }
 
 void DocumentOperationTests::rejectsIneligibleBarcodeChanges()

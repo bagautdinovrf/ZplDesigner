@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFontMetrics>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -37,6 +38,7 @@ class WorkspaceTests final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase();
     void init();
     void cleanup();
     void focusGivesSpaceToCanvasAndRestoresBalance();
@@ -83,6 +85,19 @@ void WorkspaceTests::createWindow()
     window_->resize(1360, 850);
     window_->show();
     QApplication::processEvents();
+}
+
+void WorkspaceTests::initTestCase()
+{
+#ifdef Q_OS_WIN
+    // The offscreen backend scans a font directory instead of the Windows
+    // database. Without Segoe UI it measures every character as a square.
+    if (QGuiApplication::platformName() == u"offscreen" && !qEnvironmentVariableIsSet("QT_QPA_FONTDIR")) {
+        const auto path = QStandardPaths::writableLocation(QStandardPaths::FontsLocation);
+        QVERIFY(!path.isEmpty() && QDir(path).exists());
+        QVERIFY(qputenv("QT_QPA_FONTDIR", QFile::encodeName(path)));
+    }
+#endif
 }
 
 void WorkspaceTests::init()
@@ -964,23 +979,22 @@ void WorkspaceTests::optionalWorkspaceScreenshots()
     QVERIFY(QDir().mkpath(destination));
     window_.reset();
     window_ = std::make_unique<MainWindow>();
-    // Use the exact specimen from the HTML reference, rendered by QtZpl.
+    QVERIFY2(QFontMetrics(window_->font()).inFont(u'Я'), "Workspace screenshots require a Cyrillic UI font");
+    // The frontmost layer is last in ZPL and first in the layer list.
+    // Keep imported field ranges and the layer order in sync for selection.
     auto reference = fromZpl(u"^XA\n^PW600\n^LL320\n^CI28\n"
         "^FO20,20^GB560,280,2^FS\n"
-        "^FO44,44^A0N,32,0^FDPRECISION PARTS^FS\n"
-        "^FO44,90^A0N,22,0^FDSKU: QT-2048 / LOT: 07^FS\n"
-        "^FO44,142^BXN,5,200^FDQT-2048-07^FS\n"
+        "^FO224,192^A0N,22,0^FDINSPECTED^FS\n"
         "^FO224,148^A0N,28,0^FDQTY 100^FS\n"
-        "^FO224,192^A0N,22,0^FDINSPECTED^FS\n^XZ"_s);
+        "^FO44,142^BXN,5,200^FDQT-2048-07^FS\n"
+        "^FO44,90^A0N,22,0^FDSKU: QT-2048 / LOT: 07^FS\n"
+        "^FO44,44^A0N,32,0^FDPRECISION PARTS^FS\n^XZ"_s);
     QVERIFY(reference);
     QCOMPARE(reference->elements.size(), 6);
-    const QStringList names{u"Рамка этикетки"_s, u"Название"_s, u"Артикул и партия"_s,
-                            u"DataMatrix"_s, u"Количество"_s, u"Отметка контроля"_s};
+    const QStringList names{u"Рамка этикетки"_s, u"Отметка контроля"_s, u"Количество"_s,
+                            u"DataMatrix"_s, u"Артикул и партия"_s, u"Название"_s};
     for (qsizetype index = 0; index < names.size(); ++index)
         reference->elements[index].name = names[index];
-    // Frontmost layers appear first in the native list, as in the reference.
-    const auto elements = reference->elements;
-    reference->elements = {elements[0], elements[5], elements[4], elements[3], elements[2], elements[1]};
     auto* session = window_->findChild<DocumentSession*>();
     QVERIFY(session);
     session->reset(*reference, u"product-label.zpl"_s);
@@ -988,6 +1002,9 @@ void WorkspaceTests::optionalWorkspaceScreenshots()
     layout.unit = CanvasUnit::Dots;
     session->setLayoutSettings(layout);
     session->undoStack()->setClean();
+    // Draw this specimen before fitting it. A timer alone can still leave
+    // the startup label on the canvas while the preview worker is busy.
+    window_->refreshPreview();
     window_->resize(1440, 900);
     window_->show();
     auto* canvas = window_->findChild<LabelCanvas*>();
@@ -1018,7 +1035,7 @@ void WorkspaceTests::optionalWorkspaceScreenshots()
         bool fieldsFit = inspector != nullptr;
         if (inspector) {
             for (const auto* objectName : {"propertyUnits", "elementX", "elementY", "elementWidth", "elementHeight",
-                                         "elementContent", "fontHeight", "orientation", "barcodeType", "moduleWidth",
+                                         "elementContent", "textFont", "fontHeight", "orientation", "barcodeType", "moduleWidth",
                                          "thickness", "placeholderValues", "dataMatrixGs1", "gs1Builder", "gs1Status"}) {
                 auto* control = window_->findChild<QWidget*>(QString::fromLatin1(objectName));
                 if (!control) {

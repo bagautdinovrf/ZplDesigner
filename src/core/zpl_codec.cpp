@@ -34,20 +34,20 @@ QString escapedField(QStringView text)
     return result;
 }
 
-QString editableField(QStringView text, bool preservePlaceholders)
+QString editableField(QStringView text, bool preservePlaceholders, QStringView opcode)
 {
     if (!preservePlaceholders) {
         auto field = escapedField(text);
         field.replace(u'{', u"_7B"_s).replace(u'[', u"_5B"_s)
             .replace(u'}', u"_7D"_s).replace(u']', u"_5D"_s);
-        return u"^FH_^FD"_s + field;
+        return u"^FH_"_s + opcode + field;
     }
-    if (!text.contains(u"{{") && !text.contains(u"[[")) return u"^FH_^FD"_s + escapedField(text);
+    if (!text.contains(u"{{") && !text.contains(u"[[")) return u"^FH_"_s + opcode + escapedField(text);
     const auto tokens = valuePlaceholders(text);
-    if (!tokens || tokens->isEmpty()) return u"^FH_^FD"_s + escapedField(text);
+    if (!tokens || tokens->isEmpty()) return u"^FH_"_s + opcode + escapedField(text);
     // A placeholder name may contain _AB, which ^FH_ would reinterpret as a
     // hex byte. Use a different indicator and leave only token spellings raw.
-    QString result = u"^FH\\^FD"_s;
+    QString result = u"^FH\\"_s + opcode;
     qsizetype offset = 0;
     const auto appendLiteral = [&](QStringView literal) {
         for (const QChar ch : literal) {
@@ -79,19 +79,19 @@ QString escapedBytes(const QByteArray& bytes, QChar escape = u'_')
     return result;
 }
 
-QString concreteDataMatrixField(QStringView data)
+QString concreteDataMatrixField(QStringView data, QStringView opcode)
 {
     // Retain byte-explicit UTF-8 for the existing import/renderer contract.
     // Ordinary ASCII needs no ^FH; leave its payload readable in the source.
     const auto bytes = data.toUtf8();
     if (std::ranges::any_of(bytes, [](unsigned char byte) { return byte >= 128; }))
-        return u"^FH_^FD"_s + escapedBytes(bytes);
+        return u"^FH_"_s + opcode + escapedBytes(bytes);
     const auto needsEscape = [](unsigned char byte) {
         return byte < 32 || byte == 127 || byte == '^' || byte == '~'
             || byte == '{' || byte == '[';
     };
-    if (!std::ranges::any_of(bytes, needsEscape)) return u"^FD"_s + data.toString();
-    QString field = u"^FH_^FD"_s;
+    if (!std::ranges::any_of(bytes, needsEscape)) return opcode.toString() + data;
+    QString field = u"^FH_"_s + opcode;
     for (const unsigned char byte : bytes) {
         // Once ^FH is active, literal underscores must also be protected.
         // Escaped opening brackets keep concrete values from becoming tokens
@@ -191,6 +191,7 @@ static QString serializeElement(const Element& input, bool preservePlaceholders,
 {
     using namespace Qt::StringLiterals;
     auto element = input;
+    const QStringView opcode = element.variableField ? u"^FV" : u"^FD";
     if (element.useDefaultOrientation) element.orientation = defaultOrientation;
     QString result = u"^%1%2,%3"_s.arg(element.baselineOrigin ? u"FT"_s : u"FO"_s).arg(element.x).arg(element.y);
     if (element.originJustification >= 0) result += u',' + QString::number(element.originJustification);
@@ -209,14 +210,14 @@ static QString serializeElement(const Element& input, bool preservePlaceholders,
         return result;
     }
     case ElementType::Text:
-        result += u"^A0%1,%2,%3"_s.arg(element.useDefaultOrientation ? QString{} : QString(element.orientation))
+        result += u"^A%1%2,%3,%4"_s.arg(element.font).arg(element.useDefaultOrientation ? QString{} : QString(element.orientation))
             .arg(element.fontHeight).arg(element.fontWidth);
         if (element.textDirection != u'H' || element.characterSpacing != 0)
             result += u"^FP%1,%2"_s.arg(element.textDirection).arg(element.characterSpacing);
         if (element.blockWidth > 0)
             result += u"^FB%1,%2,%3,%4,%5"_s.arg(element.blockWidth).arg(element.blockMaxLines)
                 .arg(element.blockLineSpacing).arg(element.blockJustification).arg(element.blockHangingIndent);
-        result += editableField(element.text, preservePlaceholders && !element.literalText);
+        result += editableField(element.text, preservePlaceholders && !element.literalText, opcode);
         break;
     case ElementType::Box:
     case ElementType::Line:
@@ -238,11 +239,11 @@ static QString serializeElement(const Element& input, bool preservePlaceholders,
             .arg(element.orientation).arg(element.height).arg(element.humanReadable ? u'Y' : u'N')
             .arg(element.interpretationAbove ? u'Y' : u'N').arg(element.code128CheckDigit ? u'Y' : u'N')
             .arg(element.code128Mode);
-        result += editableField(element.text, preservePlaceholders && !element.literalText);
+        result += editableField(element.text, preservePlaceholders && !element.literalText, opcode);
         break;
     case ElementType::QrCode:
         result += u"^BY%1,3,0^BQ%2,2,%1"_s.arg(element.moduleWidth).arg(element.orientation);
-        result += editableField(QString(element.qrErrorCorrection) + u"A,"_s + element.text, preservePlaceholders && !element.literalText);
+        result += editableField(QString(element.qrErrorCorrection) + u"A,"_s + element.text, preservePlaceholders && !element.literalText, opcode);
         break;
     case ElementType::Ean13:
     case ElementType::Ean8:
@@ -273,10 +274,11 @@ static QString serializeElement(const Element& input, bool preservePlaceholders,
         else if (element.type == ElementType::MaxiCode)
             result += u"^BD%1,%2,%3"_s.arg(element.maxiCodeMode).arg(element.maxiCodePosition).arg(element.maxiCodeTotal);
         else if (element.type == ElementType::Codabar)
-            result += u"^BK%1,N,%2,N,N,%3,%4"_s.arg(element.orientation).arg(element.height)
+            result += u"^BK%1,N,%2,%3,%4,%5,%6"_s.arg(element.orientation).arg(element.height)
+                .arg(element.humanReadable ? u'Y' : u'N').arg(element.interpretationAbove ? u'Y' : u'N')
                 .arg(element.codabarStart).arg(element.codabarStop);
         else if (element.type == ElementType::Code39)
-            result += u"^B3%1,N,%2,%3,%4"_s.arg(element.orientation).arg(element.height)
+            result += u"^B3%1,%2,%3,%4,%5"_s.arg(element.orientation).arg(element.code39CheckDigit ? u'Y' : u'N').arg(element.height)
                 .arg(element.humanReadable ? u'Y' : u'N').arg(element.interpretationAbove ? u'Y' : u'N');
         else {
             const QString command = element.type == ElementType::Ean13 ? u"BE"_s
@@ -288,7 +290,7 @@ static QString serializeElement(const Element& input, bool preservePlaceholders,
             if (element.type == ElementType::Code93 || element.type == ElementType::Interleaved2of5)
                 result += u',' + QString(element.barcodeCheckDigit ? u'Y' : u'N');
         }
-        result += editableField(element.text, preservePlaceholders && !element.literalText);
+        result += editableField(element.text, preservePlaceholders && !element.literalText, opcode);
         break;
     }
     case ElementType::DataMatrix: {
@@ -342,19 +344,19 @@ static QString serializeElement(const Element& input, bool preservePlaceholders,
             // GS1 X excludes backslash, so ^FH\\ cannot reinterpret a valid
             // serial such as SN_AB; the old ^FH_ would decode its underscore.
             data.replace(QChar(0x1d), u"{{GS}}"_s);
-            result += command + u"^FH\\^FD"_s + data;
+            result += command + u"^FH\\"_s + opcode + data;
         } else if (!templateText.isEmpty() && !legacyTemplates) {
             // External formatters insert values literally. A separate hex
             // marker prevents underscores in ordinary/[[additional]] values
             // from accidentally being interpreted as hexadecimal bytes.
-            result += command + u"^FH\\^FD"_s + (element.gs1
+            result += command + u"^FH\\"_s + opcode + (element.gs1
                     ? u"|1"_s + escapedTemplateBytes(QStringView(data).sliced(2), u'\\', true)
                     : escapedTemplateBytes(data, u'\\', true));
         } else if (templateText.isEmpty() && !legacyTemplates && !legacyConcrete) {
             result += command;
-            result += concreteDataMatrixField(data);
+            result += concreteDataMatrixField(data, opcode);
         } else {
-            result += command + u"^FH_^FD"_s + (templateText.isEmpty() ? escapedBytes(data.toUtf8()) : escapedTemplateBytes(data));
+            result += command + u"^FH_"_s + opcode + (templateText.isEmpty() ? escapedBytes(data.toUtf8()) : escapedTemplateBytes(data));
         }
         if (!templateText.isEmpty())
             result.prepend(u"^FX"_s + templateMetadataPrefix.toString()
@@ -485,11 +487,16 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
     // Effective font, ^BY, ^FB, ^FP and ^CI state comes from QtZpl's own
     // interpreter at each drawing command. This walk keeps only the structure
     // and the rules that decide whether a field is visually editable.
-    const auto analysis = QtZpl::analyzeLabel(*parsed, 0, renderOptions(result.dpi));
+    const auto analysis = analyzeZpl(*parsed, result.dpi);
+    if (!analysis) {
+        raw(u"Не удалось разобрать поля для визуального редактора. Исходный ZPL сохранён. %1"_s.arg(analysis.error().message));
+        return result;
+    }
+    const QString limit = validateAnalysis(*analysis);
+    if (!limit.isEmpty()) return std::unexpected(limit);
     QHash<qsizetype, const QtZpl::FieldSettings*> settingsAt;
-    if (analysis) {
-        for (const auto& field : analysis->fields) settingsAt.insert(field.commandIndex, &field.settings);
-    } else raw(u"QtZpl не проанализировал поля этикетки: %1"_s.arg(analysis.error().message));
+    for (const auto& field : analysis->fields)
+        if (field.labelIndex == 0) settingsAt.insert(field.commandIndex, &field.settings);
     Element current = makeElement(ElementType::Text, {0, 0});
     bool haveOrigin = false;
     bool fieldProduced = false;
@@ -533,7 +540,8 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
         const QString fontOrientation = settings.font.orientationOmitted
             ? QString{} : QString(QLatin1Char(static_cast<char>(settings.font.orientation)));
         element.sourceState = directionState + u"^CI%1"_s.arg(settings.characterSet) + (isBarcodeType(element.type)
-            ? codeState : u"^A0%1,%2,%3"_s.arg(fontOrientation).arg(settings.font.height).arg(settings.font.width) + codeState);
+            ? codeState : u"^A%1%2,%3,%4"_s.arg(settings.font.font).arg(fontOrientation)
+                .arg(settings.font.height).arg(settings.font.width) + codeState);
         result.elements.append(std::move(element));
         fieldProduced = true;
     };
@@ -630,14 +638,15 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
                 fieldFontSet = true;
                 current.orientation = QLatin1Char(static_cast<char>(value.orientation));
                 current.useDefaultOrientation = value.orientationOmitted;
-                if (value.font != u'0' || value.external)
-                    raw(u"Визуальный MVP редактирует текст только встроенным Font 0."_s);
+                if (!value.external && !supportedTextFont(value.font))
+                    raw(u"Шрифт %1 сохранён в исходном ZPL. Доступны встроенные шрифты 0, A, B и D."_s.arg(value.font));
                 if (value.external)
                     raw(u"external-font-preview: QtZpl заменяет внешний шрифт ^A@ встроенным Font 0; исходная команда сохранена."_s);
             } else if constexpr (std::is_same_v<T, QtZpl::ChangeFont>) {
                 current.orientation = u'N';
                 current.useDefaultOrientation = false;
-                if (value.font != u'0') raw(u"Визуальный MVP редактирует текст только встроенным Font 0."_s);
+                if (!supportedTextFont(value.font))
+                    raw(u"Шрифт %1 сохранён в исходном ZPL. Доступны встроенные шрифты 0, A, B и D."_s.arg(value.font));
             } else if constexpr (std::is_same_v<T, QtZpl::PrintOrientation>) {
                 if (value.orientation != QtZpl::Orientation::Normal && value.orientation != QtZpl::Orientation::Inverted)
                     raw(u"Поворот ^PO поддерживает 0 или 180 градусов; исходный ZPL сохранён."_s);
@@ -686,8 +695,12 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
                 Element element = current;
                 element.type = ElementType::Text;
                 element.text = value.data;
-                element.fontHeight = settings->font.height;
-                element.fontWidth = settings->font.width;
+                element.variableField = value.variable;
+                if (!barcode) {
+                    element.font = settings->font.font;
+                    element.fontHeight = settings->font.height;
+                    element.fontWidth = settings->font.width;
+                }
                 if (const auto& block = settings->block) {
                     element.blockWidth = block->width;
                     element.blockMaxLines = block->maxLines;
@@ -698,8 +711,6 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
                 element.textDirection = settings->parameter.direction;
                 element.characterSpacing = settings->parameter.spacing;
                 const auto& codeDefaults = settings->barcodeDefaults;
-                if (!barcode && settings->font.font != u'0')
-                    raw(u"Визуальный редактор поддерживает текст только встроенным Font 0; текущий шрифт сохранён в исходном ZPL."_s);
                 if (settings->characterSet != 28 && std::ranges::any_of(value.data, [](QChar ch) { return ch.unicode() > 127; }))
                     raw(u"Не-ASCII текст без ^CI28 сохранён в исходной кодировке."_s);
                 if (barcode) {
@@ -756,14 +767,12 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
                             element.interpretationAbove = resolved->interpretationAbove;
                             const auto& options = std::get<QtZpl::LinearOptions>(resolved->options);
                             const bool codabar = element.type == ElementType::Codabar;
-                            const bool extra = element.type == ElementType::Code39 || codabar;
+                            const bool code39 = element.type == ElementType::Code39;
                             const bool check = element.type == ElementType::Code93 || element.type == ElementType::Interleaved2of5;
+                            element.code39CheckDigit = code39 && options.checkDigit;
                             element.barcodeCheckDigit = check && options.checkDigit;
-                            // The model has no Code 39/Codabar check digit, and the
-                            // serializer omits UPC's e. Captions QtZpl cannot draw
-                            // and Codabar data characters a printer drops are
-                            // rejected by validateElement below.
-                            if ((extra && options.checkDigit) || code.parameters.size() > (codabar ? 7 : extra || check ? 5 : 4) || fieldFontSet)
+                            // Keep extra parameters and custom caption fonts verbatim.
+                            if (code.parameters.size() > (codabar ? 7 : code39 || check ? 5 : 4) || fieldFontSet)
                                 raw(u"Особые параметры штрихкода сохранены в исходном ZPL."_s);
                             if (codabar) {
                                 // ^BK k and l in any case, A when omitted. QtZpl also
@@ -919,8 +928,11 @@ std::expected<DesignDocument, QString> fromZpl(const QString& source)
                 if (unanalyzed()) return;
                 Element element = current;
                 element.type = std::is_same_v<T, QtZpl::GraphicBox> ? ElementType::Box : ElementType::Ellipse;
-                element.width = std::max(value.width, value.thickness);
-                element.height = std::max(value.height, value.thickness);
+                // As in QtZpl, a zero side of ^GB takes the stroke width.
+                // A positive side limits a filled rectangle even with a
+                // thicker stroke. Preserving it also keeps the EAC snapshot valid.
+                element.width = value.width > 0 ? value.width : value.thickness;
+                element.height = value.height > 0 ? value.height : value.thickness;
                 element.thickness = value.thickness;
                 if constexpr (std::is_same_v<T, QtZpl::GraphicBox>) {
                     if (element.width <= element.thickness || element.height <= element.thickness) element.type = ElementType::Line;

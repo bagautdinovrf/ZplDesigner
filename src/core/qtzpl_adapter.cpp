@@ -2,6 +2,13 @@
 
 #include <QMutex>
 
+namespace Designer {
+QSize effectiveFontSize(const Element& element)
+{
+    return QtZpl::resolvedFontSize({.font = element.font, .height = element.fontHeight, .width = element.fontWidth});
+}
+} // namespace Designer
+
 namespace Designer::Internal {
 namespace {
 // Most recent first. A preview refresh reads two or three distinct sources.
@@ -26,9 +33,15 @@ QtZpl::RenderOptions renderOptions(int dpi, bool fieldGeometry, std::stop_token 
     options.dpi = dpi;
     options.collectFieldGeometry = fieldGeometry;
     options.maxTotalPixels = maximumPixels;
+    options.maxIntermediatePixels = maximumPixels;
     options.maxGraphicBytes = maximumGraphicBytes;
     options.stopToken = std::move(stop);
     return options;
+}
+
+std::expected<QtZpl::AnalysisResult, QtZpl::RenderError> analyzeZpl(const QtZpl::Document& parsed, int dpi)
+{
+    return QtZpl::analyze(parsed, renderOptions(dpi));
 }
 
 std::expected<QtZpl::Document, QtZpl::ParseError> parseZpl(const QString& source, std::stop_token stop)

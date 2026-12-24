@@ -22,7 +22,7 @@ struct Field {
 constexpr Field fields[] = {
     {"moduleWidth", u"Модуль кодов", Kind::Code, &Element::moduleWidth, &SelectionPropertyValues::moduleWidth, 1, 10},
     {"thickness", u"Толщина линий", Kind::Shape, &Element::thickness, &SelectionPropertyValues::thickness, 1, 4096},
-    {"fontHeight", u"Кегль текста", Kind::Text, &Element::fontHeight, &SelectionPropertyValues::fontHeight, 1, 512},
+    {"fontHeight", u"Высота букв (0 — авто)", Kind::Text, &Element::fontHeight, &SelectionPropertyValues::fontHeight, 0, 512},
     {"fontWidth", u"Ширина букв (0 — авто)", Kind::Text, &Element::fontWidth, &SelectionPropertyValues::fontWidth, 0, 512},
     {"blockWidth", u"Ширина блока (0 — нет)", Kind::Text, &Element::blockWidth, &SelectionPropertyValues::blockWidth, 0, 4096},
     {"blockMaxLines", u"Строк в блоке", Kind::Text, &Element::blockMaxLines, &SelectionPropertyValues::blockMaxLines, 1, 128},

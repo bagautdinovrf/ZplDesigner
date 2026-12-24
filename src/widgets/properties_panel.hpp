@@ -48,6 +48,7 @@ signals:
 private:
     void editBarcodeType();
     void editProperties();
+    [[nodiscard]] bool canEditProperties() const;
     [[nodiscard]] QList<int> selectedIndices() const;
     [[nodiscard]] int selectedIndex() const;
     [[nodiscard]] bool selectionLocked() const;
@@ -71,6 +72,7 @@ private:
     QSpinBox* width_ = nullptr;
     QSpinBox* height_ = nullptr;
     QSpinBox* thickness_ = nullptr;
+    QComboBox* textFont_ = nullptr;
     QSpinBox* fontHeight_ = nullptr;
     QSpinBox* fontWidth_ = nullptr;
     QSpinBox* blockWidth_ = nullptr;

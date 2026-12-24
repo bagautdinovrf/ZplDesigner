@@ -24,6 +24,9 @@ QtZpl::RenderOptions renderOptions(int dpi, bool fieldGeometry = false, std::sto
 // navigation, diagnostics and export checks. QtZpl documents are immutable and
 // safe to share across threads; failures, including cancellation, are not kept.
 std::expected<QtZpl::Document, QtZpl::ParseError> parseZpl(const QString& source, std::stop_token stop = {});
+std::expected<QtZpl::AnalysisResult, QtZpl::RenderError> analyzeZpl(const QtZpl::Document& parsed, int dpi);
+QString validateAnalysis(const QtZpl::AnalysisResult& analysis);
+inline bool supportedTextFont(QChar font) { return QStringView{u"0ABD"}.contains(font); }
 
 // A document's generated ZPL, serialized on first use and then shared by the
 // export checks, previews and diagnostics of one request.

@@ -67,7 +67,8 @@ private slots:
     void codabarLegacyProjectRegeneratesOriginal();
     void codabarMatchesLabelary_data();
     void codabarMatchesLabelary();
-    void code39CaptionStillPendingInQtZpl();
+    void code39Mod43AndCaptionsRoundTrip();
+    void unsupportedCode39AndCodabarStayInSource();
     void externalFontStillSubstitutedByQtZpl();
     void repeatedLeadingFnc1StillCollapses();
     void dataMatrixFormatOneStillSelectsGs1();
@@ -101,6 +102,10 @@ void BarcodeSemanticsTests::importReadsResolvedParameters_data()
         << int(ElementType::Interleaved2of5) << QChar(u'N') << 1 << false << false;
     QTest::newRow("d6-upca-by-height") << u"^BY2,3,40^FO40,20^BUN,,Y,N^FD03600029145^FS"_s
         << int(ElementType::UpcA) << QChar(u'N') << 40 << true << false;
+    QTest::newRow("code39-default-caption") << u"^BY2,3,40^FO20,20^B3N^FDABC^FS"_s
+        << int(ElementType::Code39) << QChar(u'N') << 40 << true << false;
+    QTest::newRow("codabar-caption-above") << u"^BY2,2.5^FO20,60^BKN,n,40,y,y,b,c^FD123^FS"_s
+        << int(ElementType::Codabar) << QChar(u'N') << 40 << true << true;
 }
 
 void BarcodeSemanticsTests::importReadsResolvedParameters()
@@ -170,8 +175,11 @@ void BarcodeSemanticsTests::serializedElementsResolveToTheirFields()
     element.orientation = u'B';
     element.moduleWidth = 3;
     element.height = 57;
+    if (element.type == ElementType::Code39 || element.type == ElementType::Codabar)
+        element.humanReadable = true;
     element.interpretationAbove = element.humanReadable;
     element.barcodeCheckDigit = true;
+    element.code39CheckDigit = true;
     element.code128Mode = u'A';
     element.pdf417RowHeight = 7;
     element.pdf417Security = 3;
@@ -266,9 +274,10 @@ void BarcodeSemanticsTests::serializedElementsResolveToTheirFields()
         QCOMPARE(code->interpretation, element.humanReadable);
         QCOMPARE(code->interpretationAbove, element.interpretationAbove);
         const bool checkDigit = std::get<QtZpl::LinearOptions>(code->options).checkDigit;
-        // The serializer omits UPC's e, so UPC prints its check digit; Code 39
-        // and Codabar are written without one.
+        // UPC's e is omitted. Codabar's e must stay N even with an inactive check flag.
         if (element.type == ElementType::UpcA || element.type == ElementType::UpcE) QVERIFY(checkDigit);
+        else if (element.type == ElementType::Code39)
+            QCOMPARE(checkDigit, element.code39CheckDigit);
         else if (element.type == ElementType::Code93 || element.type == ElementType::Interleaved2of5)
             QCOMPARE(checkDigit, element.barcodeCheckDigit);
         else QVERIFY(!checkDigit);
@@ -532,22 +541,63 @@ void BarcodeSemanticsTests::codabarMatchesLabelary()
     QCOMPARE(rendered->image.convertToFormat(QImage::Format_RGB32), expected.convertToFormat(QImage::Format_RGB32));
 }
 
-// Canaries: each fails once QtZpl gains the capability and names the Designer
-// rule that should then be lifted.
-void BarcodeSemanticsTests::code39CaptionStillPendingInQtZpl()
+void BarcodeSemanticsTests::code39Mod43AndCaptionsRoundTrip()
 {
-    for (const auto* command : {u"^B3N,N,40,Y,N", u"^BKN,N,40,Y,N"})
-        QVERIFY2(renderCodes(label(u"^FO10,10"_s + QStringView(command) + u"^FDA123A^FS"_s))
-                     .contains(u"barcode-interpretation-pending"_s),
-                 "QtZpl draws Code 39/Codabar captions now: lift the caption rule in validateElement "
-                 "and the barcode options dialog");
-    auto element = makeElement(ElementType::Code39, {10, 10});
+    auto element = makeElement(ElementType::Code39, {40, 60});
+    element.text = u"12345ABCDE/"_s;
+    element.barcodeRatio = 2.5;
+    element.code39CheckDigit = true;
     element.humanReadable = true;
+    element.interpretationAbove = true;
+    element.height = 40;
     DesignDocument document;
     document.elements = {element};
-    QVERIFY(!validateForExport(document).has_value());
+    QVERIFY(validateForExport(document, false).has_value());
+    const auto source = toZpl(document);
+    QVERIFY2(source.contains(u"^B3N,Y,40,Y,Y^FH_^FD12345ABCDE/^FS"), qPrintable(source));
+    const auto preview = renderPreview(document);
+    QVERIFY(preview.has_value());
+    // The automatic check T is part of the printed symbol and caption only.
+    QCOMPARE(preview->image, rendered(u"^XA^PW812^LL406^BY2,2.5^FO40,60^B3N,N,40,Y,Y^FD12345ABCDE/T^FS^XZ"));
+    auto loaded = fromZpl(source);
+    QVERIFY(loaded.has_value());
+    QVERIFY2(loaded->visualEditable, qPrintable(notes(*loaded)));
+    QCOMPARE(loaded->elements.size(), 1);
+    auto& imported = loaded->elements.first();
+    QCOMPARE(imported.text, element.text);
+    QCOMPARE(imported.barcodeRatio, 2.5);
+    QVERIFY(imported.code39CheckDigit);
+    QVERIFY(imported.humanReadable);
+    QVERIFY(imported.interpretationAbove);
+    QCOMPARE(toZpl(*loaded), source);
+    loaded->originalZpl.clear();
+    imported.text = u"AB/CD $+%-"_s;
+    imported.code39CheckDigit = false;
+    imported.interpretationAbove = false;
+    const auto edited = toZpl(*loaded);
+    QVERIFY2(edited.contains(u"^B3N,N,40,Y,N^FH_^FDAB/CD $+%-^FS"), qPrintable(edited));
+    const auto reopened = fromZpl(edited);
+    QVERIFY(reopened.has_value());
+    QVERIFY2(reopened->visualEditable, qPrintable(notes(*reopened)));
+    QCOMPARE(reopened->elements.first().text, imported.text);
+    QVERIFY(!reopened->elements.first().code39CheckDigit);
 }
 
+void BarcodeSemanticsTests::unsupportedCode39AndCodabarStayInSource()
+{
+    for (const auto* field : {u"^B3N,N,40,Y,N^FDAB?CD", u"^B3N,N,40,N^FDab",
+                              u"^B3N,N,40,N^FD+$AB", u"^B3N,N,40,N^FD-$AB",
+                              u"^BKN,Y,40,Y,N^FD123"}) {
+        const auto source = label(u"^BY2^FO20,20"_s + QStringView(field) + u"^FS"_s);
+        const auto imported = fromZpl(source);
+        QVERIFY2(imported.has_value(), qPrintable(source));
+        QVERIFY2(!imported->visualEditable, qPrintable(source));
+        QCOMPARE(toZpl(*imported), source);
+    }
+}
+
+// Canaries: each fails once QtZpl gains the capability and names the Designer
+// rule that should then be lifted.
 void BarcodeSemanticsTests::externalFontStillSubstitutedByQtZpl()
 {
     const auto source = label(u"^FO10,10^A@N,30,20,E:ARIAL.TTF^FDABC^FS");

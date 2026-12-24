@@ -125,9 +125,10 @@ bool restoreEditorMetadata(DesignDocument& document, const QString& source)
             const auto object = json.object();
             const QString clean = withoutMetadata(source);
             if (object.value(u"sha256"_s).toString() != digest(clean) || !object.value(u"snapshot"_s).isObject()) return false;
-            const auto decoded = decodeElements(QJsonDocument(object.value(u"snapshot"_s).toObject()).toJson(QJsonDocument::Compact),
-                                                LegacyCodabar::AsPrinted);
+            const auto snapshot = object.value(u"snapshot"_s).toObject();
+            const auto decoded = decodeElements(QJsonDocument(snapshot).toJson(QJsonDocument::Compact), LegacyCodabar::AsPrinted);
             if (!decoded) return false;
+            const auto encodedElements = snapshot.value(u"elements"_s).toArray();
             auto restored = document;
             if (object.contains(u"dpi"_s)) {
                 const auto value = object.value(u"dpi"_s);
@@ -169,6 +170,9 @@ bool restoreEditorMetadata(DesignDocument& document, const QString& source)
                         const bool sameBoxCommand = (element.type == ElementType::Box || element.type == ElementType::Line)
                             && (first.type == ElementType::Box || first.type == ElementType::Line);
                         if (element.type != first.type && !sameBoxCommand) return false;
+                        // Old snapshots did not distinguish ^FV from ^FD.
+                        if (!encodedElements.at(restored.elements.size()).toObject().contains(u"variableField"_s))
+                            element.variableField = first.variableField;
                         element.sourceZpl = first.sourceZpl; element.sourceSignature = first.sourceSignature;
                     }
                     index += count;

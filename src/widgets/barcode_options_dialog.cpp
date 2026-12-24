@@ -36,6 +36,7 @@ BarcodeOptionsDialog::BarcodeOptionsDialog(const Element& element, CanvasUnit un
         auto* box = new QCheckBox(label, this); box->setObjectName(name); box->setChecked(element_.*member);
         form->addRow(box);
         connect(box, &QCheckBox::toggled, this, [this, member](bool value) { element_.*member = value; validateOptions(); });
+        return box;
     };
     const auto note = [this, layout](const QString& text) {
         auto* label = new QLabel(text, this); label->setWordWrap(true); layout->addWidget(label);
@@ -43,10 +44,10 @@ BarcodeOptionsDialog::BarcodeOptionsDialog(const Element& element, CanvasUnit un
     if (element.type != ElementType::MaxiCode)
         flag(tr("Использовать поворот этикетки по умолчанию (^FW)"), QStringLiteral("barcodeDefaultOrientation"), &Element::useDefaultOrientation);
     if (isLinearBarcodeType(element.type)) {
-        if (element.type != ElementType::Code39 && element.type != ElementType::Codabar) {
-            flag(tr("Подпись под штрихкодом"), QStringLiteral("barcodeCaption"), &Element::humanReadable);
-            flag(tr("Подпись над штрихкодом"), QStringLiteral("barcodeCaptionAbove"), &Element::interpretationAbove);
-        }
+        auto* caption = flag(tr("Показывать подпись"), QStringLiteral("barcodeCaption"), &Element::humanReadable);
+        auto* above = flag(tr("Подпись над штрихкодом"), QStringLiteral("barcodeCaptionAbove"), &Element::interpretationAbove);
+        above->setEnabled(caption->isChecked());
+        connect(caption, &QCheckBox::toggled, above, &QWidget::setEnabled);
         if (element.type == ElementType::Code39 || element.type == ElementType::Codabar
             || element.type == ElementType::Interleaved2of5 || element.type == ElementType::Industrial2of5) {
             auto* ratio = new QDoubleSpinBox(this); ratio->setObjectName(QStringLiteral("barcodeRatio"));
@@ -54,7 +55,9 @@ BarcodeOptionsDialog::BarcodeOptionsDialog(const Element& element, CanvasUnit un
             form->addRow(tr("Отношение широкого штриха к узкому"), ratio);
             connect(ratio, &QDoubleSpinBox::valueChanged, this, [this](double value) { element_.barcodeRatio = value; validateOptions(); });
         }
-        if (element.type == ElementType::Code93 || element.type == ElementType::Interleaved2of5)
+        if (element.type == ElementType::Code39)
+            flag(tr("Добавить контрольный символ Mod 43"), QStringLiteral("barcodeCheckDigit"), &Element::code39CheckDigit);
+        else if (element.type == ElementType::Code93 || element.type == ElementType::Interleaved2of5)
             flag(element.type == ElementType::Code93 ? tr("Показать контрольные символы в подписи") : tr("Добавить контрольную цифру Mod 10"),
                  QStringLiteral("barcodeCheckDigit"), &Element::barcodeCheckDigit);
         if (element.type == ElementType::Code128) {
@@ -67,7 +70,7 @@ BarcodeOptionsDialog::BarcodeOptionsDialog(const Element& element, CanvasUnit un
             flag(tr("Контрольная цифра UCC Mod 10"), QStringLiteral("barcodeUccCheck"), &Element::code128CheckDigit);
         }
         if (element.type == ElementType::Code39)
-            note(tr("QtZpl поддерживает цифры, A–Z, пробел, дефис и точку. Подпись добавляется отдельным текстом."));
+            note(tr("Допустимы цифры, A–Z, пробел и знаки - . $ / + %. Префиксы +$ и -$ не поддерживаются."));
         if (element.type == ElementType::Codabar) {
             const auto character = [this, form](const QString& label, const QString& name, QChar Element::*member) {
                 auto* box = new QComboBox(this); box->setObjectName(name);
@@ -79,8 +82,7 @@ BarcodeOptionsDialog::BarcodeOptionsDialog(const Element& element, CanvasUnit un
             };
             character(tr("Старт"), QStringLiteral("barcodeCodabarStart"), &Element::codabarStart);
             character(tr("Стоп"), QStringLiteral("barcodeCodabarStop"), &Element::codabarStop);
-            note(tr("Старт и стоп записываются параметрами ^BK; в данных допустимы цифры и - $ : / . +. "
-                    "Подпись добавляется отдельным текстом."));
+            note(tr("Старт и стоп задаются в параметрах ^BK. В данных допустимы цифры и знаки - $ : / . +."));
         }
     } else if (element.type == ElementType::DataMatrix) {
         flag(tr("Прямоугольный DataMatrix"), QStringLiteral("dataMatrixRectangular"), &Element::dataMatrixRectangular);

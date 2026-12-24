@@ -90,6 +90,7 @@ private slots:
     void resizeHonorsZoomAndBypassesSnap();
     void resizeHonorsGeometryLimit();
     void pendingPreviewDoesNotCancelResize();
+    void pendingBitmapFontResizeUsesEffectiveDimensions();
     void editingStartedRefreshesBoundsBeforeResize();
     void escapeCancelsGesture();
     void escapeCancelsResize();
@@ -429,6 +430,32 @@ void CanvasTests::pendingPreviewDoesNotCancelResize()
                         viewPoint(corner + QPointF(19, 13)));
     QCOMPARE(resized.size(), 1);
     QCOMPARE(resized.front().at(1).toSize(), QSize(99, 69));
+}
+
+void CanvasTests::pendingBitmapFontResizeUsesEffectiveDimensions()
+{
+    auto text = Designer::makeElement(ElementType::Text, {40, 48});
+    text.font = u'B';
+    text.fontHeight = 0;
+    text.fontWidth = 0;
+    text.text = u"ABCDE"_s;
+    document_.elements = {text};
+    const auto rendered = Designer::renderPreview(document_);
+    QVERIFY(rendered && rendered->bounds.size() == 1);
+    const auto bounds = rendered->bounds.first();
+    QVERIFY(!bounds.isEmpty());
+    canvas_->setDocument(document_, *rendered);
+    // Both native axes double, even though the width stays at zero in ZPL.
+    document_.elements.first().fontHeight = 22;
+    canvas_->syncDocument(document_);
+    const auto click = [&](int x) {
+        QTest::mouseClick(canvas_->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          viewPoint({qreal(text.x + x), qreal(text.y + 10)}));
+    };
+    click(bounds.width() * 3 / 2);
+    QCOMPARE(canvas_->selectedIndex(), 0);
+    click(bounds.width() * 3);
+    QCOMPARE(canvas_->selectedIndex(), -1);
 }
 
 void CanvasTests::editingStartedRefreshesBoundsBeforeResize()

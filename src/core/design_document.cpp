@@ -202,6 +202,30 @@ int roundedLimit(double value, int minimum, int maximum)
     return qRound(std::clamp(value, double(minimum), double(maximum)));
 }
 
+void scaleFont(Element& text, double scaleX, double scaleY)
+{
+    const QSize current = effectiveFontSize(text);
+    const int oldHeight = text.fontHeight;
+    const int oldWidth = text.fontWidth;
+    text.fontHeight = roundedLimit(current.height() * scaleY, 1, 512);
+    text.fontWidth = roundedLimit(current.width() * scaleX, 1, 512);
+    const QSize target = effectiveFontSize(text);
+    if (target == current) {
+        text.fontWidth = oldWidth;
+        text.fontHeight = oldHeight;
+        return;
+    }
+    // Keep an automatic or rounded dimension when it yields the same size.
+    // For B/D either omitted axis may inherit the other axis' magnification.
+    // Independent stretching makes an automatic width explicit even at a limit.
+    if (oldWidth != 0 || scaleX == scaleY) {
+        text.fontWidth = oldWidth;
+        if (effectiveFontSize(text) != target) text.fontWidth = target.width();
+    }
+    text.fontHeight = oldHeight;
+    if (effectiveFontSize(text) != target) text.fontHeight = target.height();
+}
+
 bool widthControlsUniformResize(QSize requested, QSize current)
 {
     if (requested.width() == current.width()) return false;
@@ -304,19 +328,7 @@ Element resizedElement(const Element& element, QSize requestedSize, QSize curren
             resized.blockLineSpacing = roundedLimit(element.blockLineSpacing * scaleY, -512, 512);
         }
 
-        // Font 0 uses independent design-unit scales for height and width.
-        // Automatic width follows the height only for a uniform resize.
-        const int oldHeight = std::clamp(element.fontHeight, 1, 512);
-        if (requestedSize.height() != currentRenderedSize.height())
-            resized.fontHeight = roundedLimit(oldHeight * scaleY, 1, 512);
-        const bool uniform = qint64(requestedSize.width()) * currentRenderedSize.height()
-            == qint64(requestedSize.height()) * currentRenderedSize.width();
-        if (element.fontWidth == 0 && uniform) {
-            resized.fontWidth = 0;
-        } else {
-            const int effectiveWidth = element.fontWidth > 0 ? element.fontWidth : oldHeight;
-            resized.fontWidth = roundedLimit(effectiveWidth * scaleX, 1, 512);
-        }
+        scaleFont(resized, scaleX, scaleY);
         break;
     }
     case ElementType::QrCode:
@@ -409,8 +421,7 @@ Element scaledElement(const Element& element, double scaleX, double scaleY, QCha
     case ElementType::Text: {
         scaled.width = weight(element.width, 1, 4096);
         scaled.height = weight(element.height, 1, 4096);
-        scaled.fontHeight = weight(element.fontHeight, 1, 512);
-        if (element.fontWidth > 0) scaled.fontWidth = weight(element.fontWidth, 1, 512);
+        scaleFont(scaled, uniform, uniform);
         scaled.characterSpacing = weight(element.characterSpacing, -10, 9999);
         scaled.blockLineSpacing = weight(element.blockLineSpacing, -512, 512);
         scaled.blockHangingIndent = weight(element.blockHangingIndent, -4096, 4096);

@@ -255,7 +255,7 @@ void DocumentTest::conservativeImportPreservesSemantics()
     const QStringList sources{
         u"^XA^PW200^LL100^LH10,20^FO5,5^GB20,20,2^FS^XZ"_s,
         u"^XA^PW200^LL100^FT,40^A0N,20,0^FDText^FS^XZ"_s,
-        u"^XA^PW200^LL100^FO20,40^AAN,20,10^FDText^FS^XZ"_s,
+        u"^XA^PW200^LL100^FO20,40^ACN,20,10^FDText^FS^XZ"_s,
         u"^XA^PW200^LL100^PQ3^FO5,5^GB20,20,2^FS^XZ"_s,
         u"~DGR:LOGO.GRF,1,1,80^XA^PW200^LL100^FO5,5^GB20,20,2^FS^XZ"_s,
         u"^XA^CI28^PW300^LL100^FH_^FO0,0^A0N,20,20^FDOne^FS^FO0,40^FD_41^FS^XZ"_s,
@@ -391,7 +391,11 @@ void DocumentTest::importedFieldFontsResetAtSeparator()
         "^FO10,80^FDSecond^FS^XZ"_s;
     const auto preserved = fromZpl(bitmapDefault);
     QVERIFY(preserved.has_value());
-    QVERIFY(!preserved->visualEditable);
+    QVERIFY2(preserved->visualEditable, qPrintable(preserved->importNotes.join(u'\n')));
+    QCOMPARE(preserved->elements.size(), 2);
+    QCOMPARE(preserved->elements[0].font, QChar(u'0'));
+    QCOMPARE(preserved->elements[1].font, QChar(u'A'));
+    QCOMPARE(effectiveFontSize(preserved->elements[1]), QSize(5, 9));
     QCOMPARE(toZpl(*preserved), bitmapDefault);
 }
 

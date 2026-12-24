@@ -36,6 +36,10 @@ private slots:
     void changingFieldDefaultsRemainLosslessSource();
     void whiteShapesAndDiagonalRemainEditable();
     void extendedFieldsSurviveProjectAndClipboard();
+    void printerFontsAndVariableFieldsSurviveEditing();
+    void defaultsAreResolvedPerField();
+    void analysisLimitKeepsOriginalSource();
+    void temporaryRasterLimitIsAppliedToTheActualSymbol();
     void spacingIsBoundedBeforeRendering();
 };
 
@@ -284,6 +288,94 @@ void ExtendedZplTests::extendedFieldsSurviveProjectAndClipboard()
     QCOMPARE(decoded->document.defaultJustification, 2);
     QVERIFY(decoded->document.printMirror && decoded->document.printInverted && decoded->document.labelReverse);
     QCOMPARE(decoded->document.elements[0].characterSpacing, -5);
+}
+
+void ExtendedZplTests::printerFontsAndVariableFieldsSurviveEditing()
+{
+    const auto source = u"^XA^PW400^LL300^CI28^CFD,,20^FO10,20^AAN,20,10^FDText^FS"
+                         "^FO10,60^ABN,21,^FH_^FVAB_5ECD^FS^FO10,100^FDDefault^FS"
+                         "^FO10,160^BXN,3,200^FVABC^FS^FO10,220^B3N,N,40,N^FVAB/CD^FS^XZ"_s;
+    auto imported = fromZpl(source);
+    QVERIFY2(imported.has_value(), imported ? "" : qPrintable(imported.error()));
+    QVERIFY2(imported->visualEditable, qPrintable(notes(*imported)));
+    QCOMPARE(toZpl(*imported), source);
+    QCOMPARE(imported->elements.size(), 5);
+    const auto& fields = imported->elements;
+    QCOMPARE(fields[0].font, u'A');
+    QCOMPARE(fields[1].font, u'B');
+    QCOMPARE(fields[1].fontWidth, 0);
+    QCOMPARE(effectiveFontSize(fields[1]), QSize(14, 22));
+    QCOMPARE(fields[2].font, u'D');
+    QCOMPARE(fields[2].fontHeight, 0);
+    QCOMPARE(effectiveFontSize(fields[2]), QSize(20, 36));
+    for (qsizetype i = 0; i < fields.size(); ++i)
+        QCOMPARE(fields[i].variableField, i == 1 || i == 3 || i == 4);
+    const auto before = renderPreview(*imported);
+    QVERIFY(before);
+    imported->originalZpl.clear();
+    for (auto& field : imported->elements) field.x += 5;
+    const auto edited = toZpl(*imported);
+    QCOMPARE(edited.count(u"^FV"), 3);
+    QVERIFY2(edited.contains(u"^ABN,21,0^FH_^FVAB_5ECD"), qPrintable(edited));
+    QVERIFY(edited.contains(u"^ADN,0,20"));
+    const auto after = fromZpl(edited);
+    QVERIFY(after);
+    QVERIFY2(after->visualEditable, qPrintable(notes(*after)));
+    const auto rendered = renderPreview(*after);
+    QVERIFY(rendered);
+    QCOMPARE(rendered->image.copy(5, 0, 395, 300), before->image.copy(0, 0, 395, 300));
+}
+
+void ExtendedZplTests::defaultsAreResolvedPerField()
+{
+    const auto source = u"^XA^PW1000^LL800^CF0,20,20^FO10,10^A0N,512,512^FDI^FS"
+                         "^FO10,600^FD123456789012345678901234567890123^FS"
+                         "^FO20,650^BXN,,200^FDABC^FS^BY2,3,0^FO120,650^BQN,2,^FDMA,ABC^FS^XZ"_s;
+    const auto imported = fromZpl(source);
+    QVERIFY2(imported.has_value(), imported ? "" : qPrintable(imported.error()));
+    QVERIFY2(imported->visualEditable, qPrintable(notes(*imported)));
+    QCOMPARE(imported->elements.size(), 4);
+    QCOMPARE(imported->elements[1].fontHeight, 20);
+    QCOMPARE(imported->elements[2].moduleWidth, 3);
+    QCOMPARE(imported->elements[3].moduleWidth, 2);
+    QCOMPARE(toZpl(*imported), source);
+    QVERIFY(validateForExport(*imported, false));
+    for (const auto& code : {u"^BXN,11,200^FDABC"_s, u"^BQN,2,11^FDMA,ABC"_s})
+        QVERIFY(!fromZpl(u"^XA^FO5,5"_s + code + u"^FS^XZ"));
+}
+
+void ExtendedZplTests::analysisLimitKeepsOriginalSource()
+{
+    // Font B emits one missing-glyph diagnostic per character. This exceeds
+    // the interpreter's diagnostic budget without exceeding the input limits.
+    const auto field = u"^FO5,5^ABN,11,7^FD"_s + QString(1000, u'Ж') + u"^FS"_s;
+    const auto source = u"^XA^CI28"_s + field.repeated(11) + u"^XZ"_s;
+    const auto imported = fromZpl(source);
+    QVERIFY2(imported.has_value(), imported ? "" : qPrintable(imported.error()));
+    QVERIFY(!imported->visualEditable);
+    QVERIFY(!imported->importNotes.isEmpty());
+    const auto exported = exportableZpl(*imported);
+    QVERIFY2(exported.has_value(), exported ? "" : qPrintable(exported.error()));
+    QCOMPARE(*exported, source);
+    QVERIFY(!renderPreview(*imported));
+}
+
+void ExtendedZplTests::temporaryRasterLimitIsAppliedToTheActualSymbol()
+{
+    // Both fit the library's hard limit. Only the longer Code 128 exceeds
+    // Designer's 16 Mi pixel limit before clipping to the tiny label.
+    auto document = compactDocument();
+    auto code = makeElement(ElementType::Code128);
+    code.moduleWidth = 10;
+    code.height = 1024;
+    code.humanReadable = false;
+    code.text = QString(140, u'W');
+    document.elements = {code};
+    QVERIFY(validateForExport(document, false));
+    document.elements[0].text = QString(155, u'W');
+    const auto rejected = renderPreview(document);
+    QVERIFY(!rejected.has_value());
+    QVERIFY2(rejected.error().contains(u"temporary field raster"), qPrintable(rejected.error()));
 }
 
 void ExtendedZplTests::spacingIsBoundedBeforeRendering()

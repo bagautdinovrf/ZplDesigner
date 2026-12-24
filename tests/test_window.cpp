@@ -92,6 +92,9 @@ private slots:
     void previewTabAppliesPendingSourceAndRejectsInvalidSource();
     void previewRenderFailureClearsImage();
     void immediateResizeAfterFontEditUsesFreshBounds();
+    void builtInFontSelectionPreservesAutoDimensions();
+    void bitmapFontSizeArrowsChangeMagnification();
+    void changingFontPreservesFieldWhitespace();
     void gs1PropertiesSaveAndRejectInvalidData();
     void barcodePaletteCreatesTwoFamilies();
     void barcodeTypePreservesContentAndHistory();
@@ -837,7 +840,8 @@ void WindowTests::barcodePaletteCreatesTwoFamilies()
     QCOMPARE(pointers, 1);
     QCOMPARE(barcodeEntries, (QList<ElementType>{ElementType::Code128, ElementType::DataMatrix}));
     QCOMPARE(otherEntries, (QList<ElementType>{ElementType::Text, ElementType::Box, ElementType::Line,
-        ElementType::Circle, ElementType::Ellipse, ElementType::Image, ElementType::Table, ElementType::Diagonal}));
+        ElementType::Circle, ElementType::Ellipse, ElementType::Image, ElementType::Table, ElementType::Diagonal,
+        ElementType::Eac}));
 }
 
 void WindowTests::barcodeTypePreservesContentAndHistory()
@@ -886,10 +890,99 @@ void WindowTests::barcodeTypePreservesContentAndHistory()
     QCOMPARE(window_->document().elements.first().id, element.id);
 }
 
+void WindowTests::builtInFontSelectionPreservesAutoDimensions()
+{
+    const auto source = QStringLiteral("^XA^PW400^LL300^FO20,20^ABN,0,0^FDABC^FS^XZ");
+    const auto imported = Designer::fromZpl(source);
+    QVERIFY(imported && imported->visualEditable);
+    window_->setDocument(*imported);
+    canvas_->setSelectedIndex(0);
+    auto* font = window_->findChild<QComboBox*>(QStringLiteral("textFont"));
+    auto* height = window_->findChild<QSpinBox*>(QStringLiteral("fontHeight"));
+    auto* width = window_->findChild<QSpinBox*>(QStringLiteral("fontWidth"));
+    QVERIFY(font && height && width);
+    QVERIFY(font->isVisible());
+    QCOMPARE(font->currentData().toString(), QStringLiteral("B"));
+    QCOMPARE(height->value(), 0);
+    QCOMPARE(width->value(), 0);
+    QVERIFY(!height->specialValueText().isEmpty());
+    for (QChar name : QStringView{u"DA0"}) {
+        const int index = font->findData(QString(name));
+        QVERIFY(index >= 0);
+        font->setCurrentIndex(index);
+        const auto& text = window_->document().elements.first();
+        QCOMPARE(text.font, name);
+        QCOMPARE(text.fontHeight, 0);
+        QCOMPARE(text.fontWidth, 0);
+        QVERIFY(Designer::toZpl(window_->document()).contains(QStringLiteral("^A%1N,0,0").arg(name)));
+        undo_->trigger();
+        QCOMPARE(font->currentData().toString(), QStringLiteral("B"));
+        QCOMPARE(Designer::toZpl(window_->document()), source);
+        QVERIFY(!undo_->isEnabled());
+    }
+    window_->addElement(ElementType::Box);
+    QVERIFY(!font->isVisible());
+}
+
+void WindowTests::bitmapFontSizeArrowsChangeMagnification()
+{
+    auto* width = window_->findChild<QSpinBox*>(QStringLiteral("elementWidth"));
+    auto* height = window_->findChild<QSpinBox*>(QStringLiteral("elementHeight"));
+    QVERIFY(width && height);
+    for (const auto& source : {QStringLiteral("^XA^PW400^LL300^FO20,20^ABN,0,0^FDABC^FS^XZ"),
+                               QStringLiteral("^XA^PW400^LL300^FWR^FO20,20^AD,36,10^FDABC^FS^XZ")}) {
+        const auto imported = Designer::fromZpl(source);
+        QVERIFY(imported && imported->visualEditable);
+        window_->setDocument(*imported);
+        canvas_->setSelectedIndex(0);
+        const auto cell = [this] { return Designer::effectiveFontSize(window_->document().elements.first()); };
+        const auto initial = cell();
+        const bool rotated = imported->defaultOrientation == u'R';
+        const QSize horizontal = rotated ? QSize(0, 18) : QSize(7, 0);
+        const QSize vertical = rotated ? QSize(10, 0) : QSize(0, 11);
+        width->stepUp();
+        QCOMPARE(cell(), initial + horizontal);
+        width->stepDown();
+        QCOMPARE(cell(), initial);
+        height->stepUp();
+        QCOMPARE(cell(), initial + vertical);
+        height->stepDown();
+        QCOMPARE(cell(), initial);
+    }
+}
+
+void WindowTests::changingFontPreservesFieldWhitespace()
+{
+    const auto source = QStringLiteral("^XA^CI28^FO10,20^ABN,11,7^FH_^FVA_C2_A0B^FS^XZ");
+    const auto imported = Designer::fromZpl(source);
+    QVERIFY(imported && imported->visualEditable);
+    window_->setDocument(*imported);
+    canvas_->setSelectedIndex(0);
+    auto* font = window_->findChild<QComboBox*>(QStringLiteral("textFont"));
+    auto* content = window_->findChild<QPlainTextEdit*>(QStringLiteral("elementContent"));
+    QVERIFY(font && content);
+    font->setCurrentIndex(font->findData(QStringLiteral("D")));
+    const auto& text = window_->document().elements.first();
+    QCOMPARE(text.font, u'D');
+    QCOMPARE(text.text, QStringLiteral("A\u00A0B"));
+    QVERIFY(text.variableField);
+    const auto reopened = Designer::fromZpl(Designer::toZpl(window_->document()));
+    QVERIFY(reopened && reopened->visualEditable);
+    QCOMPARE(reopened->elements.first().text, text.text);
+    content->setPlainText(QStringLiteral("Edited"));
+    QCOMPARE(window_->document().elements.first().text, QStringLiteral("Edited"));
+    undo_->trigger();
+    QCOMPARE(window_->document().elements.first().text, QStringLiteral("A\u00A0B"));
+    undo_->trigger();
+    QCOMPARE(Designer::toZpl(window_->document()), source);
+}
+
 void WindowTests::barcodeTypeAppliesFormatConstraints()
 {
     auto* type = window_->findChild<QComboBox*>(QStringLiteral("barcodeType"));
-    QVERIFY(type);
+    auto* advanced = window_->findChild<QToolButton*>(QStringLiteral("advancedPropertiesToggle"));
+    QVERIFY(type && advanced);
+    advanced->setChecked(true);
     for (const auto target : {ElementType::Code39, ElementType::Codabar}) {
         auto document = initial_;
         auto element = Designer::makeElement(ElementType::Code128);
@@ -900,8 +993,21 @@ void WindowTests::barcodeTypeAppliesFormatConstraints()
         canvas_->setSelectedIndex(0);
         type->setCurrentIndex(type->findData(static_cast<int>(target)));
         QCOMPARE(window_->document().elements.first().type, target);
-        QVERIFY(!window_->document().elements.first().humanReadable);
+        QVERIFY(window_->document().elements.first().humanReadable);
+        QVERIFY(window_->document().elements.first().interpretationAbove);
+        auto* caption = window_->findChild<QCheckBox*>(QStringLiteral("humanReadable"));
+        auto* above = window_->findChild<QCheckBox*>(QStringLiteral("interpretationAbove"));
+        QVERIFY(caption && above);
+        QVERIFY(caption->isVisible() && above->isVisible());
+        QVERIFY(caption->isChecked() && above->isChecked());
+        above->click();
         QVERIFY(!window_->document().elements.first().interpretationAbove);
+        QVERIFY(window_->document().elements.first().humanReadable);
+        caption->click();
+        QVERIFY(!window_->document().elements.first().humanReadable);
+        QVERIFY(!above->isVisible());
+        undo_->trigger();
+        undo_->trigger();
         QCOMPARE(window_->document().elements.first().text, element.text);
         undo_->trigger();
         QVERIFY(window_->document().elements.first().humanReadable);

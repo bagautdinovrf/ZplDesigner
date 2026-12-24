@@ -53,6 +53,8 @@ class PrintingTests final : public QObject {
 private slots:
     void physicalGeometryDoesNotDependOnScreenDpi();
     void rawPreparationPreservesSourceAndQuantity();
+    void code39RasterKeepsSymbolsAndMod43();
+    void missingGlyphsAndUnsupportedBarcodesBlockRasterPrint();
     void templateValuesAreResolvedBeforeEitherMode();
     void imageBecomesOneLosslessGraphicField();
     void pngPreservesPixelsAndConfiguredDpi();
@@ -125,6 +127,47 @@ void PrintingTests::templateValuesAreResolvedBeforeEitherMode()
     QVERIFY(rawTemplate);
     QVERIFY(!rawTemplate->visualEditable);
     QVERIFY(!prepareLabelPrint(*rawTemplate, LabelPrintMode::Zpl));
+}
+
+void PrintingTests::code39RasterKeepsSymbolsAndMod43()
+{
+    QList<QByteArray> png, graphic;
+    for (const auto& field : {u"^B3N,N,40,N,N^FDABCD"_s, u"^B3N,N,40,N,N^FDAB/CD"_s,
+                              u"^B3N,Y,40,N,N^FDABCD"_s, u"^B3N,N,40,Y,N^FDABCD"_s}) {
+        const auto source = u"^XA^PW400^LL100^CI28^FO20,20"_s + field + u"^FS^XZ";
+        const auto document = fromZpl(source);
+        QVERIFY(document && document->visualEditable);
+        for (auto mode : {LabelPrintMode::Zpl, LabelPrintMode::Image, LabelPrintMode::Png}) {
+            const auto job = prepareLabelPrint(*document, mode);
+            QVERIFY2(job.has_value(), job ? "" : qPrintable(job.error()));
+            const auto wire = printWireBytes(*job);
+            QVERIFY(wire);
+            if (mode == LabelPrintMode::Zpl) QCOMPARE(*wire, source.toUtf8());
+            else {
+                auto& previous = mode == LabelPrintMode::Image ? graphic : png;
+                QVERIFY(!previous.contains(*wire));
+                previous.append(*wire);
+            }
+        }
+    }
+}
+
+void PrintingTests::missingGlyphsAndUnsupportedBarcodesBlockRasterPrint()
+{
+    for (const auto& field : {u"^ABN,11,7^FDАБВ"_s, u"^B3N,N,40,N,N^FDAB?CD"_s}) {
+        const auto source = u"^XA^PW400^LL100^CI28^FO20,20"_s + field + u"^FS^XZ";
+        const auto document = fromZpl(source);
+        QVERIFY(document);
+        const auto raw = prepareLabelPrint(*document, LabelPrintMode::Zpl);
+        QVERIFY2(raw.has_value(), raw ? "" : qPrintable(raw.error()));
+        QCOMPARE(raw->zpl, source.toUtf8());
+        for (auto mode : {LabelPrintMode::Image, LabelPrintMode::Png}) {
+            const auto job = prepareLabelPrint(*document, mode);
+            QVERIFY(!job);
+            QVERIFY2(job.error().contains(field.startsWith(u"^AB") ? u"font-glyph-missing" : u"code39-encode"),
+                     qPrintable(job.error()));
+        }
+    }
 }
 
 void PrintingTests::imageBecomesOneLosslessGraphicField()

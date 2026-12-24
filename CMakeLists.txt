@@ -48,6 +48,8 @@ set(QTZPL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../qt-zpl" CACHE PATH
 
 find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Network)
 
+# QtZpl 0.x packages guarantee ABI compatibility within one minor version.
+set(DESIGNER_QTZPL_VERSION 0.6.0)
 if(QTZPL_SOURCE_DIR)
     if(NOT EXISTS "${QTZPL_SOURCE_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "QtZpl checkout is missing: ${QTZPL_SOURCE_DIR}. Set QTZPL_SOURCE_DIR or leave it empty to use find_package(QtZpl).")
@@ -57,9 +59,15 @@ if(QTZPL_SOURCE_DIR)
     set(QTZPL_BUILD_EXAMPLES OFF CACHE BOOL "Build QtZpl dependency examples" FORCE)
     message(STATUS "QtZpl source directory: ${QTZPL_SOURCE_DIR}")
     add_subdirectory("${QTZPL_SOURCE_DIR}" "qtzpl" EXCLUDE_FROM_ALL)
+    get_target_property(QtZpl_VERSION QtZpl::QtZpl VERSION)
+    if(NOT QtZpl_VERSION OR QtZpl_VERSION VERSION_LESS DESIGNER_QTZPL_VERSION
+            OR NOT QtZpl_VERSION VERSION_LESS 0.7.0)
+        message(FATAL_ERROR "Designer requires QtZpl 0.6.x, found '${QtZpl_VERSION}' in ${QTZPL_SOURCE_DIR}")
+    endif()
 else()
-    find_package(QtZpl CONFIG REQUIRED)
+    find_package(QtZpl ${DESIGNER_QTZPL_VERSION} CONFIG REQUIRED)
 endif()
+message(STATUS "Designer using QtZpl ${QtZpl_VERSION}")
 
 function(designer_target_settings target)
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

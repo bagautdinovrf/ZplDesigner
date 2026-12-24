@@ -1,4 +1,5 @@
 #include "advanced_text_dialog.hpp"
+#include "barcode_options_dialog.hpp"
 #include "label_settings_dialog.hpp"
 #include "main_window.hpp"
 #include "document_session.hpp"
@@ -52,6 +53,7 @@ private slots:
     void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
     void textCancelLeavesElementUntouched();
     void textAcceptUsesOriginDirectionSpacingAndInheritance();
+    void code39AndCodabarCaptionOptions();
     void labelCancelAndAcceptAreIsolated();
     void mainWindowAppliesDialogsAndUndoesWholeChanges();
     void inheritedRotationResizesEffectiveFontAxes();
@@ -99,6 +101,39 @@ void AdvancedDialogTests::textAcceptUsesOriginDirectionSpacingAndInheritance()
     const auto zpl = elementZpl(after);
     QVERIFY(zpl.contains(u"^FT150,160,1"));
     QVERIFY(zpl.contains(u"^FPR,4"));
+}
+
+void AdvancedDialogTests::code39AndCodabarCaptionOptions()
+{
+    for (const auto type : {ElementType::Code39, ElementType::Codabar}) {
+        auto element = makeElement(type);
+        element.text = type == ElementType::Code39 ? u"AB/CD"_s : u"1234"_s;
+        BarcodeOptionsDialog dialog(element, CanvasUnit::Dots, 203);
+        auto* caption = dialog.findChild<QCheckBox*>(u"barcodeCaption"_s);
+        auto* above = dialog.findChild<QCheckBox*>(u"barcodeCaptionAbove"_s);
+        auto* check = dialog.findChild<QCheckBox*>(u"barcodeCheckDigit"_s);
+        QVERIFY(caption && above);
+        QVERIFY(!caption->isChecked());
+        QVERIFY(!above->isEnabled());
+        caption->click();
+        QVERIFY(above->isEnabled());
+        above->click();
+        QCOMPARE(check != nullptr, type == ElementType::Code39);
+        if (check) check->setChecked(true);
+        finish(dialog, QDialogButtonBox::Ok);
+        QCOMPARE(dialog.result(), QDialog::Accepted);
+        DesignDocument document;
+        document.elements = {element};
+        const auto changed = applyOperation(document, UpdateElementContent{element.id, dialog.editedElement()});
+        QVERIFY(changed && *changed);
+        const auto& updated = document.elements.first();
+        QVERIFY(updated.humanReadable);
+        QVERIFY(updated.interpretationAbove);
+        QCOMPARE(updated.code39CheckDigit, type == ElementType::Code39);
+        const auto zpl = elementZpl(updated);
+        QVERIFY(zpl.contains(type == ElementType::Code39 ? u"^B3N,Y,"_s : u"^BKN,N,"_s));
+        QVERIFY(zpl.contains(u",Y,Y"));
+    }
 }
 
 void AdvancedDialogTests::labelCancelAndAcceptAreIsolated()
